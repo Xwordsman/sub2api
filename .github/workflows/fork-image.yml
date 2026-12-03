@@ -13,9 +13,6 @@ permissions:
   contents: read
   packages: write
 
-env:
-  IMAGE: ghcr.io/Xwordsman/sub2api-fork
-
 jobs:
   publish:
     if: github.repository == 'Xwordsman/sub2api' && github.ref == 'refs/heads/main'
@@ -26,13 +23,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: docker/setup-qemu-action@v3
+      - name: Set the Fork image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sub2api-fork" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -40,7 +40,7 @@ jobs:
 
       - name: Build and publish commit image
         id: image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
