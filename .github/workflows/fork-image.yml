@@ -11,50 +11,225 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
-  publish:
+  prepare:
     if: github.repository == 'Xwordsman/sub2api' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      date: ${{ steps.plan.outputs.date }}
+      owner_lower: ${{ steps.plan.outputs.owner_lower }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r .github/release-tools/requirements-release.txt
+      - name: Resolve the upstream release matrix for the two image platforms
+        id: plan
+        run: |
+          # The upstream context generator verifies all targets in its config.
+          # Select the image targets in this runner's copy of that config.
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
 
-      - name: Set the Fork image name
-        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sub2api-fork" >> "$GITHUB_ENV"
+          config = Path('.goreleaser.yaml')
+          data = yaml.safe_load(config.read_text())
+          for build in data['builds']:
+              build['goos'] = ['linux']
+              build['goarch'] = [arch for arch in build['goarch'] if arch in ('amd64', 'arm64')]
+          config.write_text(yaml.safe_dump(data, sort_keys=False))
+          PY
+          python .github/release-tools/release_matrix.py plan --ref "$GITHUB_REF_NAME" --dry-run
+          cp .goreleaser.yaml "$RUNNER_TEMP/fork-goreleaser.yaml"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fork-release-config
+          path: ${{ runner.temp }}/fork-goreleaser.yaml
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: version-file
+          path: backend/cmd/server/VERSION
+          if-no-files-found: error
+          retention-days: 1
+
+  build-frontend:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - run: pnpm run build
+        working-directory: frontend
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: backend/internal/web/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-binaries:
+    needs: [prepare, build-frontend]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_DATE: ${{ needs.prepare.outputs.date }}
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+      TARGET_OS: ${{ matrix.goos }}
+      TARGET_ARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: version-file
+          path: backend/cmd/server/
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: backend/internal/web/dist/
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: false
+      - name: Restore target-specific Go cache
+        id: go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}-${{ needs.prepare.outputs.sha }}
+          restore-keys: |
+            release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}-
+            release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.goos }}-${{ matrix.goarch }}-
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r .github/release-tools/requirements-release.txt
+      - name: Select one GoReleaser target
+        run: python .github/release-tools/release_matrix.py config build --goos "$TARGET_OS" --goarch "$TARGET_ARCH" --output "$RUNNER_TEMP/goreleaser.matrix.yaml"
+      - name: Build and archive with GoReleaser
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: '~> v2'
+          args: release --snapshot --clean --skip=validate,publish,docker,announce --config=${{ runner.temp }}/goreleaser.matrix.yaml
+        env:
+          GITHUB_REPO_OWNER: ${{ github.repository_owner }}
+          GITHUB_REPO_OWNER_LOWER: ${{ needs.prepare.outputs.owner_lower }}
+          GITHUB_REPO_NAME: ${{ github.event.repository.name }}
+          DOCKERHUB_USERNAME: skip
+          TAG_MESSAGE: ''
+      - name: Verify and collect the target archive
+        run: python .github/release-tools/release_matrix.py collect --version "$RELEASE_VERSION" --sha "$RELEASE_SHA" --goos "$TARGET_OS" --goarch "$TARGET_ARCH" --output matrix-output
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-binary-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: matrix-output/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Save updated target cache
+        if: ${{ steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  publish:
+    needs: [prepare, build-binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ needs.prepare.outputs.owner_lower }}/sub2api-fork
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: fork-release-config
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-binary-*
+          path: release-input
+          merge-multiple: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r .github/release-tools/requirements-release.txt
+      - name: Verify archives and prepare the upstream Docker contexts
+        run: |
+          cp "$RUNNER_TEMP/fork-goreleaser.yaml" .goreleaser.yaml
+          python .github/release-tools/release_matrix.py contexts \
+            --version "$RELEASE_VERSION" --sha "$RELEASE_SHA" \
+            --input release-input --output .release-context
 
       - uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
-
       - uses: docker/setup-buildx-action@v4
-
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and publish commit image
+      - name: Package both binaries and publish the commit manifest
         id: image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          build-args: |
-            COMMIT=${{ github.sha }}
-            GOPROXY=https://proxy.golang.org,direct
-            GOSUMDB=sum.golang.org
-          cache-from: type=gha,scope=fork-image
-          cache-to: type=gha,mode=max,scope=fork-image
+        run: |
+          platform_images=()
+          for arch in amd64 arm64; do
+            context=".release-context/$arch"
+            metadata="$RUNNER_TEMP/image-$arch.json"
+            docker buildx build --platform "linux/$arch" --file "$context/Dockerfile" \
+              --label "org.opencontainers.image.version=$RELEASE_VERSION" \
+              --label "org.opencontainers.image.revision=$RELEASE_SHA" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --tag "$IMAGE:sha-$RELEASE_SHA-$arch" --metadata-file "$metadata" --push "$context"
+            digest=$(jq -er '."containerimage.digest"' "$metadata")
+            platform_images+=("$IMAGE@$digest")
+          done
+          commit_image="$IMAGE:sha-$RELEASE_SHA"
+          docker buildx imagetools create --tag "$commit_image" "${platform_images[@]}"
+          digest=$(docker buildx imagetools inspect "$commit_image" --format '{{.Manifest.Digest}}')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Update latest from the current main commit
         env:
@@ -62,7 +237,7 @@ jobs:
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
-          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+          if [[ "$main_sha" != "$RELEASE_SHA" ]]; then
             echo 'main has advanced. The image is available under its commit tag.'
             exit 0
           fi
