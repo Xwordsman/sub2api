@@ -173,7 +173,7 @@ jobs:
       contents: read
       packages: write
     env:
-      IMAGE: ghcr.io/${{ needs.prepare.outputs.owner_lower }}/sub2api-fork
+      IMAGE: ghcr.io/${{ needs.prepare.outputs.owner_lower }}/sub2api
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
     steps:
