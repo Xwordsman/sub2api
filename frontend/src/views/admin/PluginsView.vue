@@ -11,16 +11,6 @@
           <p class="mt-1 max-w-3xl text-sm text-gray-500 dark:text-gray-400">
             {{ t("admin.plugins.description") }}
           </p>
-          <div
-            class="mt-3 flex flex-wrap gap-2 text-xs text-gray-600 dark:text-gray-300"
-          >
-            <span class="rounded bg-gray-100 px-2 py-1 dark:bg-dark-700">{{
-              t("admin.plugins.onlyOpenAI")
-            }}</span>
-            <span class="rounded bg-gray-100 px-2 py-1 dark:bg-dark-700">{{
-              t("admin.plugins.noAccountCoupling")
-            }}</span>
-          </div>
         </div>
 
         <div class="flex flex-shrink-0 items-center gap-2">
@@ -215,7 +205,9 @@
               <label
                 class="flex items-center justify-between gap-4 text-xs font-medium text-gray-600 dark:text-gray-300"
               >
-                <span>{{ t("admin.plugins.rollout") }}</span>
+                <span>{{
+                  t(isModerationPlugin(plugin) ? "admin.plugins.moderationRollout" : "admin.plugins.rollout")
+                }}</span>
                 <span class="w-11 text-right font-mono"
                   >{{
                     rolloutValues[plugin.id] ?? currentRollout(plugin)
@@ -367,6 +359,7 @@ interface PluginBridgeMessage {
 }
 
 const { t, locale } = useI18n();
+const moderationCapability = "gateway.session_moderation.v1";
 const appStore = useAppStore();
 const pluginStepUp = useStepUp();
 const plugins = ref<PluginInstallation[]>([]);
@@ -445,11 +438,18 @@ async function handleFileSelected(event: Event): Promise<void> {
   }
 }
 
+function isModerationPlugin(plugin: PluginInstallation): boolean {
+  return plugin.manifest.capabilities.some(
+    (capability) => capability.id === moderationCapability,
+  );
+}
+
 function currentRollout(plugin: PluginInstallation): number {
+  const capability = isModerationPlugin(plugin)
+    ? moderationCapability
+    : "openai.oauth.outbound_transport.v1";
   return (
-    plugin.bindings.find(
-      (binding) => binding.capability === "openai.oauth.outbound_transport.v1",
-    )?.rollout_percent || 100
+    plugin.bindings.find((binding) => binding.capability === capability)?.rollout_percent || 100
   );
 }
 
@@ -487,7 +487,10 @@ async function enablePlugin(plugin: PluginInstallation): Promise<void> {
 }
 
 async function disablePlugin(plugin: PluginInstallation): Promise<void> {
-  if (!window.confirm(t("admin.plugins.confirmDisable"))) return;
+  const message = isModerationPlugin(plugin)
+    ? "admin.plugins.confirmDisableModeration"
+    : "admin.plugins.confirmDisable";
+  if (!window.confirm(t(message))) return;
   busyID.value = plugin.id;
   try {
     await pluginStepUp.run(() => adminAPI.plugins.disable(plugin.id));
@@ -639,9 +642,7 @@ async function handleBridgeMessage(event: MessageEvent): Promise<void> {
         break;
       case "moderation.admin": {
         if (
-          !configPlugin.value.manifest.capabilities.some(
-            (capability) => capability.id === "gateway.session_moderation.v1",
-          ) || !isModerationOperation(message.operation)
+          !isModerationPlugin(configPlugin.value) || !isModerationOperation(message.operation)
         ) throw new Error(t("admin.plugins.bridgeRejected"));
         const operation = message.operation;
         const values = message.values;

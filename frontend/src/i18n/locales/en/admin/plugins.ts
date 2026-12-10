@@ -1,7 +1,7 @@
 export default {
   plugins: {
     title: 'Plugin Management',
-    description: 'Install and manage isolated OAuth outbound transport plugins. API Key flows are unchanged.',
+    description: 'Install and manage isolated OAuth outbound transport and session moderation plugins.',
     upload: 'Install plugin',
     uploadHint: 'Only .s2plugin packages are accepted; trusted publisher signatures are required by default.',
     runtimeNotice: 'Plugin installation, enable/disable, and configuration are handled dynamically by the Sub2API host and normally do not require a host restart. Restart only when the host version or host configuration changes according to your deployment process.',
@@ -14,6 +14,7 @@ export default {
     test: 'Test',
     uninstall: 'Uninstall',
     rollout: 'OAuth traffic percentage',
+    moderationRollout: 'Percentage of users included in session moderation',
     compatibility: 'Version compatibility',
     currentVersion: 'Current Sub2API',
     requiredVersion: 'Required range',
@@ -40,11 +41,10 @@ export default {
     uninstallSuccess: 'Plugin uninstalled',
     testSuccess: 'Plugin test passed',
     confirmDisable: 'Disable this plugin? New OAuth requests immediately return to the built-in Sub2API path.',
+    confirmDisableModeration: 'Disable session moderation? This plugin will stop reviewing and blocking requests.',
     confirmUninstall: 'Uninstall this plugin? It must be disabled first. Installed files and configuration will be removed.',
     confirmUntested: 'This plugin is compatible but has not declared the current Sub2API version as tested. Enable it anyway?',
     fileRequired: 'Select a .s2plugin file',
-    bridgeRejected: 'Plugin UI message validation failed',
-    onlyOpenAI: 'Initial capability: OpenAI OAuth outbound transport only',
-    noAccountCoupling: 'The scope is platform and account type. Account records are not changed and no per-account toggle is required.'
+    bridgeRejected: 'Plugin UI message validation failed'
   }
 }
