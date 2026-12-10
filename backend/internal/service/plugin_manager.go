@@ -60,6 +60,9 @@ type PluginManager struct {
 	reconcileCancel    context.CancelFunc
 	reconcileDone      chan struct{}
 	route              atomic.Pointer[pluginRoute]
+	moderationRoute    atomic.Pointer[pluginRoute]
+	moderationKeys     *APIKeyService
+	moderationNotify   func(context.Context, pluginv1.ModerationNotification) error
 }
 
 func NewPluginManager(repo PluginRepository, encryptor SecretEncryptor, cfg *config.Config, hostInfo PluginHostInfo, kvStore PluginKVStore) *PluginManager {
@@ -272,9 +275,11 @@ func (m *PluginManager) reconcileOnce(ctx context.Context) error {
 	if err != nil {
 		// 无法读取权威绑定状态时不能假设插件未启用，否则会把 OAuth 请求静默回落到旧直连路径。
 		m.publishUnavailableRoute(0, 100, "插件启用状态暂时无法读取")
+		m.detachModeration()
 		return fmt.Errorf("读取插件启用状态: %w", err)
 	}
 	m.cleanupStaleLocalInstallations(installations)
+	moderationErr := m.reconcileModeration(ctx, installations)
 	var enabled *PluginInstallation
 	for _, installation := range installations {
 		if !hasEnabledOpenAIBinding(installation.Bindings) {
@@ -299,11 +304,8 @@ func (m *PluginManager) reconcileOnce(ctx context.Context) error {
 				return fmt.Errorf("恢复超时插件状态: %w", err)
 			}
 		}
-		runtimes := m.detachAllRuntimes()
-		for _, runtime := range runtimes {
-			runtime.drain(10 * time.Second)
-		}
-		return nil
+		m.detachOutbound(nil)
+		return moderationErr
 	}
 
 	rollout := bindingRollout(enabled.Bindings)
@@ -324,7 +326,7 @@ func (m *PluginManager) reconcileOnce(ctx context.Context) error {
 		if enabled.State == PluginStateError || (enabled.State == PluginStateStarting && m.startingStateExpired(enabled)) {
 			return m.repo.MarkRuntimeHealthy(ctx, enabled.ID, enabled.BinarySHA256, enabled.ConfigEncrypted)
 		}
-		return nil
+		return moderationErr
 	}
 	if enabled.State == PluginStateStarting && !m.startingStateExpired(enabled) {
 		if current == nil {
@@ -370,6 +372,9 @@ func (m *PluginManager) reconcileOnce(ctx context.Context) error {
 	m.mu.Lock()
 	stale := make([]*pluginRuntime, 0, len(m.runtimes))
 	for id, candidate := range m.runtimes {
+		if isModerationPlugin(candidate.installation) {
+			continue
+		}
 		if candidate != runtime {
 			candidate.draining.Store(true)
 			stale = append(stale, candidate)
@@ -384,7 +389,7 @@ func (m *PluginManager) reconcileOnce(ctx context.Context) error {
 	for _, candidate := range stale {
 		candidate.drain(10 * time.Second)
 	}
-	return nil
+	return moderationErr
 }
 
 func (m *PluginManager) startingStateExpired(installation *PluginInstallation) bool {
@@ -412,18 +417,26 @@ func (m *PluginManager) detachAllRuntimes() []*pluginRuntime {
 		delete(m.runtimes, id)
 	}
 	m.route.Store(nil)
+	m.moderationRoute.Store(nil)
 	return runtimes
 }
 
 func (m *PluginManager) publishUnavailableRoute(pluginID int64, rollout int, message string) {
+	m.detachOutbound(&pluginRoute{pluginID: pluginID, rolloutPercent: rollout, unavailable: message})
+}
+
+func (m *PluginManager) detachOutbound(replacement *pluginRoute) {
 	m.mu.Lock()
 	stale := make([]*pluginRuntime, 0, len(m.runtimes))
 	for id, runtime := range m.runtimes {
+		if isModerationPlugin(runtime.installation) {
+			continue
+		}
 		runtime.draining.Store(true)
 		stale = append(stale, runtime)
 		delete(m.runtimes, id)
 	}
-	m.route.Store(&pluginRoute{pluginID: pluginID, rolloutPercent: rollout, unavailable: message})
+	m.route.Store(replacement)
 	m.mu.Unlock()
 	for _, runtime := range stale {
 		runtime.drain(10 * time.Second)
@@ -564,10 +577,13 @@ func (m *PluginManager) Enable(ctx context.Context, id int64, acceptUntested boo
 	if err != nil {
 		return nil, err
 	}
-	if active := m.route.Load(); active != nil && active.pluginID != id {
+	if active := m.routeFor(installation).Load(); active != nil && active.pluginID != id {
+		if isModerationPlugin(installation) {
+			return nil, errors.New("已有会话审核插件启用，请先停用当前插件")
+		}
 		return nil, errors.New("OpenAI OAuth 出站能力已有启用插件，请先停用当前插件")
 	}
-	if installation.State == PluginStateEnabled && hasEnabledOpenAIBinding(installation.Bindings) {
+	if installation.State == PluginStateEnabled && (hasEnabledOpenAIBinding(installation.Bindings) || moderationBinding(installation) != nil) {
 		installation.Compatibility = EvaluatePluginCompatibility(installation.Manifest, m.hostInfo)
 		m.mu.Lock()
 		runtime := m.runtimes[id]
@@ -664,7 +680,7 @@ func (m *PluginManager) Delete(ctx context.Context, id int64) error {
 		m.mu.Unlock()
 		return err
 	}
-	if installation.State == PluginStateEnabled || hasEnabledOpenAIBinding(installation.Bindings) {
+	if installation.State == PluginStateEnabled || hasEnabledOpenAIBinding(installation.Bindings) || moderationBinding(installation) != nil {
 		m.mu.Unlock()
 		return errors.New("请先停用插件，再执行卸载")
 	}
@@ -707,6 +723,22 @@ func (m *PluginManager) SaveConfig(ctx context.Context, id int64, raw json.RawMe
 	previousConfig, err := m.decryptConfig(installation)
 	if err != nil {
 		return nil, err
+	}
+	if isModerationPlugin(installation) {
+		var previous, updates map[string]json.RawMessage
+		if err := json.Unmarshal(previousConfig, &previous); err != nil || previous == nil {
+			return nil, errors.New("已保存的会话审核配置必须是 JSON 对象")
+		}
+		if err := json.Unmarshal(raw, &updates); err != nil || updates == nil {
+			return nil, errors.New("会话审核配置必须是 JSON 对象")
+		}
+		for key, value := range updates {
+			previous[key] = value
+		}
+		raw, err = json.Marshal(previous)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var normalized any
 	if err := json.Unmarshal(raw, &normalized); err != nil {
@@ -772,6 +804,13 @@ func (m *PluginManager) restoreRuntimeConfig(id int64, runtime *pluginRuntime, p
 	rollbackCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := runtime.validateAndApplyConfig(rollbackCtx, previous); err != nil {
+		if route := m.moderationRoute.Load(); route != nil && route.pluginID == id && route.runtime == runtime {
+			m.mu.Lock()
+			m.removeRuntimeLocked(id)
+			m.mu.Unlock()
+			runtime.kill()
+			return err
+		}
 		route := m.route.Load()
 		if route != nil && route.pluginID == id && route.runtime == runtime {
 			stateErr := m.markRuntimeUnavailable(route, "插件配置回滚失败: "+err.Error())
@@ -1031,10 +1070,14 @@ func (m *PluginManager) publishRuntimeLocked(installation *PluginInstallation, r
 		old.kill()
 	}
 	m.runtimes[installation.ID] = runtime
-	m.route.Store(&pluginRoute{
+	rollout := bindingRollout(installation.Bindings)
+	if binding := moderationBinding(installation); binding != nil {
+		rollout = binding.RolloutPercent
+	}
+	m.routeFor(installation).Store(&pluginRoute{
 		pluginID:       installation.ID,
 		runtime:        runtime,
-		rolloutPercent: bindingRollout(installation.Bindings),
+		rolloutPercent: rollout,
 	})
 }
 
@@ -1060,7 +1103,7 @@ func (m *PluginManager) SetAccountDirectory(directory PluginAccountDirectory) {
 // 账号目录（会向插件交付账号凭据与全量元数据）只对「清单声明的能力授予了账号范围」的
 // 插件开放，且严格限定在该范围内，从而把暴露面收敛到本就要处理这些账号的插件。
 func (m *PluginManager) buildHostServices(installation *PluginInstallation) pluginv1.HostServiceServer {
-	if m.kvStore == nil || installation == nil || strings.TrimSpace(installation.PluginKey) == "" {
+	if installation == nil || strings.TrimSpace(installation.PluginKey) == "" || (m.kvStore == nil && !isModerationPlugin(installation)) {
 		return nil
 	}
 	scope := pluginAccountScopeFromManifest(installation.Manifest)
@@ -1070,7 +1113,11 @@ func (m *PluginManager) buildHostServices(installation *PluginInstallation) plug
 		directory = m.accountDirectory
 		m.mu.Unlock()
 	}
-	return newPluginHostServiceServer(installation.PluginKey, m.kvStore, directory, scope)
+	host := newPluginHostServiceServer(installation.PluginKey, m.kvStore, directory, scope)
+	if isModerationPlugin(installation) {
+		return &moderationHost{HostServiceServer: host, manager: m, approvedToken: new(atomic.Int64)}
+	}
+	return host
 }
 
 // pluginCapabilityAccountScopeGrants 把「能力 id」映射到它授予的账号范围条目。这是
@@ -1100,6 +1147,9 @@ func (m *PluginManager) removeRuntimeLocked(id int64) *pluginRuntime {
 	delete(m.runtimes, id)
 	if route := m.route.Load(); route != nil && route.pluginID == id {
 		m.route.Store(nil)
+	}
+	if route := m.moderationRoute.Load(); route != nil && route.pluginID == id {
+		m.moderationRoute.Store(nil)
 	}
 	return runtime
 }

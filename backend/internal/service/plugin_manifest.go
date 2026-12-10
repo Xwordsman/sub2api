@@ -169,8 +169,14 @@ func (m PluginManifest) Validate() error {
 		return errors.New("插件必须声明至少一个能力")
 	}
 	for _, capability := range m.Capabilities {
+		if capability.ID == pluginv1.SessionModerationCapability && capability.Platform == "gateway" && capability.AccountType == "session" && len(m.Capabilities) == 1 {
+			if m.ID != pluginv1.SessionModerationPluginID {
+				return fmt.Errorf("会话审核插件 ID 必须为 %s", pluginv1.SessionModerationPluginID)
+			}
+			continue
+		}
 		if capability.ID != PluginCapabilityOpenAIOAuthOutbound || capability.Platform != PlatformOpenAI || capability.AccountType != AccountTypeOAuth {
-			return fmt.Errorf("初期仅支持能力 %s", PluginCapabilityOpenAIOAuthOutbound)
+			return fmt.Errorf("不支持的插件能力或作用域: %s", capability.ID)
 		}
 	}
 	runtimeEntry, ok := m.Runtimes[m.RuntimeKey()]

@@ -919,6 +919,11 @@ export default {
       deleted: 'Passkey deleted.',
       deleteFailed: 'Failed to delete passkey.'
     },
+    moderationNotify: {
+      title: 'Session moderation notifications', channel: 'Channel', email: 'Account email', off: 'Off',
+      url: 'Public HTTPS URL', token: 'Device or application token', save: 'Save', saved: 'Notification preference saved',
+      updateHint: 'To replace a saved destination, enter its details again.', failed: 'Could not save the notification preference',
+    },
     balanceNotify: {
       title: 'Balance Low Notification',
       description: 'Send email alert when account balance falls below threshold',

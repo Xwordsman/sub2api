@@ -10,13 +10,17 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/sessionmoderation/input"
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	hclog "github.com/hashicorp/go-hclog"
 	hcplugin "github.com/hashicorp/go-plugin"
@@ -26,13 +30,16 @@ import (
 )
 
 type pluginRuntime struct {
-	installation *PluginInstallation
-	client       *hcplugin.Client
-	api          pluginv1.TransportPluginClient
-	inFlight     atomic.Int64
-	draining     atomic.Bool
-	done         chan struct{}
-	doneOnce     sync.Once
+	installation   *PluginInstallation
+	client         *hcplugin.Client
+	api            pluginv1.TransportPluginClient
+	transport      *pluginv1.TransportClient
+	moderation     atomic.Pointer[moderationRuntimeConfig]
+	moderationHost *moderationHost
+	inFlight       atomic.Int64
+	draining       atomic.Bool
+	done           chan struct{}
+	doneOnce       sync.Once
 }
 
 func startPluginRuntime(ctx context.Context, installation *PluginInstallation, startTimeout time.Duration, socketDir string, hostServices pluginv1.HostServiceServer) (*pluginRuntime, error) {
@@ -44,6 +51,19 @@ func startPluginRuntime(ctx context.Context, installation *PluginInstallation, s
 		return nil, errors.New("插件二进制哈希无效")
 	}
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), installation.BinaryPath)
+	if isModerationPlugin(installation) {
+		data, err := filepath.Abs(filepath.Join(socketDir, "..", "data", installation.PluginKey))
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(data, 0o700); err != nil {
+			return nil, err
+		}
+		cmd.Env = append(cmd.Env, "SUB2API_MODERATION_DATA_DIR="+data)
+		if host, ok := hostServices.(*moderationHost); ok {
+			cmd.Env = append(cmd.Env, "SUB2API_MODERATION_REDIS_URL="+host.redisURL())
+		}
+	}
 	client := hcplugin.NewClient(&hcplugin.ClientConfig{
 		HandshakeConfig:  pluginv1.HandshakeConfig,
 		Plugins:          pluginv1.ClientPluginMap(),
@@ -80,8 +100,10 @@ func startPluginRuntime(ctx context.Context, installation *PluginInstallation, s
 		installation: installation,
 		client:       client,
 		api:          api,
+		transport:    transportClient,
 		done:         make(chan struct{}),
 	}
+	runtime.moderationHost, _ = hostServices.(*moderationHost)
 	infoCtx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
 	info, err := api.GetInfo(infoCtx, &pluginv1.GetInfoRequest{})
@@ -90,7 +112,8 @@ func startPluginRuntime(ctx context.Context, installation *PluginInstallation, s
 		return nil, fmt.Errorf("读取插件信息: %w", err)
 	}
 	if info.PluginId != installation.PluginKey || info.PluginVersion != installation.Version ||
-		info.ProtocolVersion != pluginv1.ProtocolVersion || info.TransportApiVersion != pluginv1.TransportAPIVersion {
+		info.ProtocolVersion != pluginv1.ProtocolVersion || info.TransportApiVersion != pluginv1.TransportAPIVersion ||
+		(isModerationPlugin(installation) && !slices.Contains(info.Capabilities, pluginv1.SessionModerationCapability)) {
 		runtime.kill()
 		return nil, errors.New("插件运行时信息与已校验清单不一致")
 	}
@@ -127,6 +150,9 @@ func offerPluginHostServices(
 	go broker.AcceptAndServe(brokerID, func(opts []grpc.ServerOption) *grpc.Server {
 		server := grpc.NewServer(opts...)
 		pluginv1.RegisterHostServiceServer(server, hostServices)
+		if moderation, ok := hostServices.(pluginv1.ModerationHostServer); ok {
+			pluginv1.RegisterModerationHost(server, moderation)
+		}
 		return server
 	})
 	initCtx, cancel := context.WithTimeout(ctx, startTimeout)
@@ -191,6 +217,19 @@ func (r *pluginRuntime) validateAndApplyNormalizedConfig(ctx context.Context, co
 	}
 	if !applied.Applied {
 		return nil, fmt.Errorf("插件拒绝应用配置: %s", applied.Message)
+	}
+	if r.moderationHost != nil {
+		var cfg moderationRuntimeConfig
+		if err := json.Unmarshal(configJSON, &cfg); err != nil {
+			return nil, errors.New("invalid moderation runtime configuration")
+		}
+		approved := int64(0)
+		if cfg.internal() {
+			approved = cfg.InternalTokenID
+		}
+		cfg.targets = input.CompileTargets(cfg.BlockedTargets)
+		r.moderationHost.approvedToken.Store(approved)
+		r.moderation.Store(&cfg)
 	}
 	return configJSON, nil
 }

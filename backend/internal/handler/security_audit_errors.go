@@ -78,6 +78,10 @@ func (h *OpenAIGatewayHandler) openAISecurityAuditError(c *gin.Context, decision
 	if decision.Kind == securityaudit.DecisionBlock {
 		errType = "permission_error"
 	}
+	if code == securityaudit.ErrorCodeSessionModerationBlocked {
+		errType = "new_api_error"
+		c.Abort()
+	}
 	c.JSON(status, gin.H{"error": gin.H{
 		"type": errType, "code": code, "message": msg,
 	}})
@@ -113,6 +117,10 @@ func (h *GatewayHandler) openAISecurityAuditError(c *gin.Context, decision *secu
 	if decision.Kind == securityaudit.DecisionBlock {
 		errType = "permission_error"
 	}
+	if code == securityaudit.ErrorCodeSessionModerationBlocked {
+		errType = "new_api_error"
+		c.Abort()
+	}
 	c.JSON(status, gin.H{"error": gin.H{
 		"type": errType, "code": code, "message": msg,
 	}})
@@ -140,9 +148,12 @@ func (h *GatewayHandler) responsesSecurityAuditError(c *gin.Context, decision *s
 		h.responsesErrorResponse(c, status, code, msg)
 		return
 	}
-	c.JSON(status, gin.H{"error": gin.H{
-		"type": "api_error", "code": code, "message": msg,
-	}})
+	errType := "api_error"
+	if code == securityaudit.ErrorCodeSessionModerationBlocked {
+		errType = "new_api_error"
+		c.Abort()
+	}
+	c.JSON(status, gin.H{"error": gin.H{"type": errType, "code": code, "message": msg}})
 }
 
 func (h *GatewayHandler) anthropicSecurityAuditError(c *gin.Context, decision *securityaudit.Decision) {
@@ -152,6 +163,10 @@ func (h *GatewayHandler) anthropicSecurityAuditError(c *gin.Context, decision *s
 	status := securityAuditStatus(decision)
 	code := securityAuditErrorCode(decision)
 	msg := securityAuditMessage(decision)
+	if code == securityaudit.ErrorCodeSessionModerationBlocked && !c.Writer.Written() {
+		c.AbortWithStatusJSON(status, gin.H{"type": "error", "error": gin.H{"type": "permission_error", "message": msg}})
+		return
+	}
 	if securityAuditStreamCommitted(c) {
 		errType := code
 		if decision.Legacy == nil || !decision.Legacy.Blocked {
@@ -187,6 +202,10 @@ func (h *OpenAIGatewayHandler) anthropicSecurityAuditError(c *gin.Context, decis
 	status := securityAuditStatus(decision)
 	code := securityAuditErrorCode(decision)
 	msg := securityAuditMessage(decision)
+	if code == securityaudit.ErrorCodeSessionModerationBlocked && !c.Writer.Written() {
+		c.AbortWithStatusJSON(status, gin.H{"type": "error", "error": gin.H{"type": "permission_error", "message": msg}})
+		return
+	}
 	if securityAuditStreamCommitted(c) {
 		errType := code
 		if decision.Legacy == nil || !decision.Legacy.Blocked {

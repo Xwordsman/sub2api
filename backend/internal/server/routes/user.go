@@ -29,6 +29,10 @@ func RegisterUserRoutes(
 		user := authenticated.Group("/user")
 		{
 			user.GET("/profile", h.User.GetProfile)
+			if h.Admin != nil && h.Admin.Plugin != nil {
+				user.GET("/session-moderation/notification", h.Admin.Plugin.UserModerationNotification)
+				user.PUT("/session-moderation/notification", h.Admin.Plugin.UserModerationNotification)
+			}
 			if h.MCPOAuth != nil {
 				user.GET("/mcp/config", h.MCPOAuth.ConnectionConfig)
 				user.GET("/mcp/grants", h.MCPOAuth.ListGrants)

@@ -1,9 +1,13 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 )
 
 const (
@@ -101,7 +105,20 @@ func ApplyLegacyRequestFields(requestType RequestType, fallbackStream bool, fall
 	}
 }
 
+type UsageLogAdminInfo struct {
+	SessionModeration json.RawMessage `json:"session_moderation,omitempty"`
+}
+
+func usageLogAdminInfo(ctx context.Context) *UsageLogAdminInfo {
+	annotation, _ := ctx.Value(ctxkey.SessionModerationAnnotation).(json.RawMessage)
+	if len(annotation) == 0 {
+		return nil
+	}
+	return &UsageLogAdminInfo{SessionModeration: annotation}
+}
+
 type UsageLog struct {
+	AdminInfo *UsageLogAdminInfo
 	ID        int64
 	UserID    int64
 	APIKeyID  int64

@@ -4,6 +4,9 @@ package ctxkey
 // Key 定义 context key 的类型，避免使用内置 string 类型（staticcheck SA1029）
 type Key string
 
+// SessionModerationAnnotation carries the sanitized verdict to usage logging.
+const SessionModerationAnnotation Key = "ctx_session_moderation_annotation"
+
 const (
 	// ForcePlatform 强制平台（用于 /antigravity 路由），由 middleware.ForcePlatform 设置
 	ForcePlatform Key = "ctx_force_platform"

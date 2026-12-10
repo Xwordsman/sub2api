@@ -107,6 +107,14 @@ func RegisterAdminRoutes(
 
 		// 本地进程插件管理
 		registerPluginRoutes(admin, h, stepUpAuth)
+		moderation := admin.Group("/session_moderation")
+		for _, operation := range []string{"records", "stats", "summary", "users", "config", "tokens"} {
+			moderation.GET("/"+operation, h.Admin.Plugin.SessionModeration(operation))
+		}
+		moderation.POST("/unblock", h.Admin.Plugin.SessionModeration("unblock"))
+		moderation.POST("/prompt_preview", h.Admin.Plugin.SessionModeration("prompt_preview"))
+		moderation.POST("/test", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.SessionModeration("test"))
+		moderation.PUT("/settings", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.SessionModeration("settings"))
 
 		// API Key 管理
 		registerAdminAPIKeyRoutes(admin, h)

@@ -2,6 +2,8 @@ package securityaudit
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"time"
 )
 
@@ -12,13 +14,14 @@ const (
 	ConfigInvalidationChannel = "sub2api:prompt_guard:config:invalidate"
 	PayloadKeyPrefix          = "sub2api:prompt_audit:payload:"
 
-	ErrorCodeBlocked               = "prompt_guard_blocked"
-	ErrorCodeUnavailable           = "prompt_guard_unavailable"
-	ErrorCodeInvalidResponse       = "prompt_guard_invalid_response"
-	ErrorCodeConfigConflict        = "prompt_audit_config_conflict"
-	ErrorCodeConfigUnavailable     = "prompt_audit_config_unavailable"
-	ErrorCodeEncryptionKeyRequired = "prompt_audit_encryption_key_required"
-	ErrorCodeRequiresEnabled       = "prompt_guard_requires_audit_enabled"
+	ErrorCodeBlocked                  = "prompt_guard_blocked"
+	ErrorCodeSessionModerationBlocked = "session_moderation_blocked"
+	ErrorCodeUnavailable              = "prompt_guard_unavailable"
+	ErrorCodeInvalidResponse          = "prompt_guard_invalid_response"
+	ErrorCodeConfigConflict           = "prompt_audit_config_conflict"
+	ErrorCodeConfigUnavailable        = "prompt_audit_config_unavailable"
+	ErrorCodeEncryptionKeyRequired    = "prompt_audit_encryption_key_required"
+	ErrorCodeRequiresEnabled          = "prompt_guard_requires_audit_enabled"
 
 	DefaultGuardModel = "sileader/qwen3guard:0.6b"
 )
@@ -67,22 +70,24 @@ const (
 )
 
 type Request struct {
-	RequestID  string
-	AccountID  int64
-	SkipLegacy bool
-	UserID     int64
-	Username   string
-	UserEmail  string
-	APIKeyID   int64
-	APIKeyName string
-	GroupID    *int64
-	GroupName  string
-	Provider   string
-	Endpoint   string
-	Protocol   string
-	Model      string
-	Body       []byte
-	Stage      string
+	RequestID             string
+	AccountID             int64
+	SkipLegacy            bool
+	UserID                int64
+	Username              string
+	UserEmail             string
+	APIKeyID              int64
+	APIKeyName            string
+	GroupID               *int64
+	GroupName             string
+	Provider              string
+	Endpoint              string
+	Protocol              string
+	Model                 string
+	Body                  []byte
+	Stage                 string
+	SessionModerationPath string
+	SessionHeaders        http.Header
 }
 
 func (r Request) Clone() Request {
@@ -159,13 +164,14 @@ type LegacyDecision struct {
 }
 
 type Decision struct {
-	Kind           DecisionKind    `json:"kind"`
-	HTTPStatus     int             `json:"http_status"`
-	ErrorCode      string          `json:"error_code,omitempty"`
-	ClientMessage  string          `json:"client_message,omitempty"`
-	Legacy         *LegacyDecision `json:"legacy,omitempty"`
-	Prompt         *PromptDecision `json:"prompt,omitempty"`
-	AllowNextStage bool            `json:"allow_next_stage"`
+	SessionAnnotation json.RawMessage `json:"-"`
+	Kind              DecisionKind    `json:"kind"`
+	HTTPStatus        int             `json:"http_status"`
+	ErrorCode         string          `json:"error_code,omitempty"`
+	ClientMessage     string          `json:"client_message,omitempty"`
+	Legacy            *LegacyDecision `json:"legacy,omitempty"`
+	Prompt            *PromptDecision `json:"prompt,omitempty"`
+	AllowNextStage    bool            `json:"allow_next_stage"`
 }
 
 type IssueSummary struct {

@@ -20,17 +20,30 @@ type PromptEngine interface {
 }
 
 type Coordinator struct {
-	legacy LegacyEngine
-	prompt PromptEngine
+	legacy  LegacyEngine
+	prompt  PromptEngine
+	session func(context.Context, Request) *Decision
 }
 
 func NewCoordinator(legacy LegacyEngine, prompt PromptEngine) *Coordinator {
 	return &Coordinator{legacy: legacy, prompt: prompt}
 }
 
-func (c *Coordinator) Check(ctx context.Context, req Request) Decision {
+func (c *Coordinator) SetSessionModeration(check func(context.Context, Request) *Decision) {
+	c.session = check
+}
+
+func (c *Coordinator) Check(ctx context.Context, req Request) (decision Decision) {
 	if c == nil {
 		return allowDecision(nil, nil)
+	}
+	if c.session != nil && req.SessionModerationPath != "" {
+		if session := c.session(ctx, req); session != nil {
+			if !session.AllowNextStage {
+				return *session
+			}
+			defer func() { decision.SessionAnnotation = session.SessionAnnotation }()
+		}
 	}
 	mode := ModeOff
 	if c.prompt != nil {

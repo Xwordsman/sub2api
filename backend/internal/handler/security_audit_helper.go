@@ -1,20 +1,85 @@
 package handler
 
 import (
+	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"net/http"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
 
+func sessionModerationCheck(manager *service.PluginManager) func(context.Context, securityaudit.Request) *securityaudit.Decision {
+	return func(ctx context.Context, request securityaudit.Request) *securityaudit.Decision {
+		var groupID int64
+		if request.GroupID != nil {
+			groupID = *request.GroupID
+		}
+		result := manager.CheckSessionModeration(ctx, pluginv1.ModerationRequest{
+			UserID: request.UserID, Username: request.Username, TokenID: request.APIKeyID, TokenName: request.APIKeyName,
+			GroupID: groupID, Group: request.GroupName, Model: request.Model, Path: request.SessionModerationPath,
+			RequestID: request.RequestID,
+		}, request.SessionHeaders, request.Body)
+		if result == nil {
+			return nil
+		}
+		if result.Block {
+			return &securityaudit.Decision{Kind: securityaudit.DecisionBlock, HTTPStatus: http.StatusForbidden,
+				ErrorCode: securityaudit.ErrorCodeSessionModerationBlocked, ClientMessage: result.Message}
+		}
+		return &securityaudit.Decision{Kind: securityaudit.DecisionAllow, AllowNextStage: true, SessionAnnotation: result.Annotation}
+	}
+}
+
 const securityAuditCompletedContextKey = "sub2api.security_audit.completed"
 const securityAuditWSTurnContextKey = "sub2api.security_audit.ws_turn"
 const securityAuditWSDedupeContextKey = "sub2api.security_audit.ws_dedupe"
+const sessionModerationWSFirstContextKey = "sub2api.session_moderation.ws_first"
+const sessionModerationWSTurnContextKey = "sub2api.session_moderation.ws_turn"
+
+type sessionModerationTurnAnnotation struct {
+	turn int
+	data json.RawMessage
+}
+
+func storeSessionModerationAnnotation(c *gin.Context, stage string, decision securityaudit.Decision) {
+	if !decision.AllowNextStage || len(decision.SessionAnnotation) == 0 {
+		return
+	}
+	switch stage {
+	case "first_turn":
+		c.Set(sessionModerationWSFirstContextKey, decision.SessionAnnotation)
+	case "subsequent_turn":
+		if turn, ok := securityAuditWSTurn(c); ok {
+			c.Set(sessionModerationWSTurnContextKey, sessionModerationTurnAnnotation{turn: turn, data: decision.SessionAnnotation})
+		}
+	default:
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.SessionModerationAnnotation, decision.SessionAnnotation))
+	}
+}
+
+func sessionModerationWSTurnUsageContext(ctx context.Context, c *gin.Context, turn int) context.Context {
+	var data json.RawMessage
+	if turn == 1 {
+		value, _ := c.Get(sessionModerationWSFirstContextKey)
+		data, _ = value.(json.RawMessage)
+	} else if value, ok := c.Get(sessionModerationWSTurnContextKey); ok {
+		if snapshot, ok := value.(sessionModerationTurnAnnotation); ok && snapshot.turn == turn {
+			data = snapshot.data
+		}
+	}
+	if len(data) != 0 {
+		return context.WithValue(ctx, ctxkey.SessionModerationAnnotation, data)
+	}
+	return ctx
+}
 
 type securityAuditWSDedupeEntry struct {
 	stage    string
@@ -106,6 +171,7 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 		return &decision
 	}
 	request := buildSecurityAuditRequestFromLegacy(apiKey, legacyInput, body, stage)
+	setSessionModerationRequest(c, &request)
 	request.AccountID = legacyInput.AccountID
 	request.SkipLegacy = deferredLegacy
 	if isSecurityAuditWebSocketStage(request.Stage) {
@@ -121,6 +187,7 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 			}
 			logSecurityAuditStart(reqLog, request, len(body), false)
 			decision := coordinator.Check(c.Request.Context(), request)
+			storeSessionModerationAnnotation(c, request.Stage, decision)
 			if decision.Kind == securityaudit.DecisionAllow {
 				c.Set(securityAuditWSDedupeContextKey, securityAuditWSDedupeEntry{
 					stage: request.Stage, turn: turnNo, bodyHash: bodyHash, decision: decision,
@@ -132,11 +199,31 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 	}
 	logSecurityAuditStart(reqLog, request, len(body), false)
 	decision := coordinator.Check(c.Request.Context(), request)
+	storeSessionModerationAnnotation(c, request.Stage, decision)
 	if decision.AllowNextStage && cacheCompletion {
 		c.Set(securityAuditCompletedContextKey, true)
 	}
 	logSecurityAuditDone(reqLog, request, decision, false)
 	return &decision
+}
+
+func setSessionModerationRequest(c *gin.Context, request *securityaudit.Request) {
+	path := c.Request.URL.Path
+	switch path {
+	case "/v1/chat/completions", "/v1/messages", "/v1/responses":
+	default:
+		return
+	}
+	if c.Request.Method != http.MethodPost && !isSecurityAuditWebSocketStage(request.Stage) {
+		return
+	}
+	request.SessionModerationPath = path
+	for _, header := range []string{"X-Session-Id", "Session-Id", "X-Session-Affinity", "X-Claude-Code-Session-Id", "X-Deepseek-Harness-Session-Id", "X-Conversation-Id"} {
+		if value := strings.TrimSpace(c.Request.Header.Get(header)); value != "" {
+			request.SessionHeaders = http.Header{http.CanonicalHeaderKey(header): []string{value}}
+			break
+		}
+	}
 }
 
 func logSecurityAuditStart(reqLog *zap.Logger, request securityaudit.Request, bodyBytes int, cached bool) {

@@ -139,8 +139,14 @@ func ProvideOpenAIGatewayHandler(
 	cfg *config.Config,
 	coordinator *securityaudit.Coordinator,
 	compositeResolver *service.CompositeRouteResolver,
+	userService *service.UserService,
+	emailService *service.EmailService,
 ) *OpenAIGatewayHandler {
 	gatewayService.SetPluginManager(pluginManager)
+	if coordinator != nil && pluginManager != nil {
+		pluginManager.ConfigureModeration(apiKeyService, userService, emailService)
+		coordinator.SetSessionModeration(sessionModerationCheck(pluginManager))
+	}
 	h := NewOpenAIGatewayHandler(gatewayService, concurrencyService, billingCacheService, apiKeyService,
 		usageRecordWorkerPool, errorPassthroughService, contentModerationService, opsService, cfg)
 	h.compositeResolver = compositeResolver

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>会话审核</title>
+  <link rel="stylesheet" href="moderation.css">
+  <script defer src="moderation.js"></script>
+</head>
+<body>
+  <nav aria-label="Session moderation">
+    <button data-tab="overview" data-text="overview" aria-current="page"></button>
+    <button data-tab="records" data-text="records"></button>
+    <button data-tab="settings" data-text="settings"></button>
+  </nav>
+  <p id="status" role="status" aria-live="polite" hidden></p>
+  <section id="overview">
+    <div class="toolbar">
+      <label><span data-text="date_range"></span> <select id="days"><option>7</option><option>14</option><option>30</option></select></label>
+      <button id="refresh" data-text="refresh"></button>
+    </div>
+    <p id="reviewer-state" hidden></p>
+    <div id="counters" class="cards"></div>
+    <div class="charts">
+      <article><h2 data-text="trend"></h2><div id="trend" class="trend"></div></article>
+      <article><h2 data-text="category"></h2><div id="category-chart"></div></article>
+      <article><h2 data-text="action"></h2><div id="action-chart"></div></article>
+    </div>
+    <article><h2 data-text="top_users"></h2><div id="users"></div></article>
+  </section>
+  <section id="records" hidden>
+    <form id="filters" class="filters"></form>
+    <div class="table-scroll"><table><thead><tr id="record-head"></tr></thead><tbody id="record-rows"></tbody></table></div>
+    <div class="toolbar"><button id="prev" data-text="prev"></button><span id="page"></span><button id="next" data-text="next"></button></div>
+  </section>
+  <section id="settings" hidden>
+    <form id="settings-form"></form>
+    <article>
+      <h2 data-text="test"></h2>
+      <label><span data-text="test_text"></span><textarea id="sample" rows="4"></textarea></label>
+      <button id="test" data-text="test"></button>
+      <pre id="test-result" hidden></pre>
+    </article>
+  </section>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="toolbar"><h2 id="detail-title" data-text="details"></h2><button id="close" data-text="close"></button></div>
+    <dl id="detail-fields"></dl>
+    <button id="unblock" data-text="unblock" hidden></button>
+  </dialog>
+  <dialog id="preview-dialog" aria-labelledby="preview-title">
+    <div class="toolbar"><h2 id="preview-title" data-text="preview"></h2><button id="close-preview" data-text="close"></button></div>
+    <pre id="prompt"></pre>
+  </dialog>
+</body>
+</html>

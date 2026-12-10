@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	"github.com/gin-gonic/gin"
 )
 
@@ -133,6 +134,10 @@ func (h *PluginHandler) GetConfig(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !h.allowPluginConfig(c, id) {
+		return
+	}
+	c.Header("Cache-Control", "no-store")
 	configJSON, err := h.manager.GetConfig(c.Request.Context(), id)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -146,6 +151,10 @@ func (h *PluginHandler) SaveConfig(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !h.allowPluginConfig(c, id) {
+		return
+	}
+	c.Header("Cache-Control", "no-store")
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4*1024*1024))
 	decoder.UseNumber()
 	var value any
@@ -175,12 +184,34 @@ func (h *PluginHandler) Test(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !h.allowPluginConfig(c, id) {
+		return
+	}
+	c.Header("Cache-Control", "no-store")
 	result, err := h.manager.Test(c.Request.Context(), id)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
 	response.Success(c, result)
+}
+
+func (h *PluginHandler) allowPluginConfig(c *gin.Context, id int64) bool {
+	if c.GetString("auth_method") == "jwt" {
+		return true
+	}
+	plugin, err := h.manager.Get(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return false
+	}
+	for _, capability := range plugin.Manifest.Capabilities {
+		if capability.ID == pluginv1.SessionModerationCapability {
+			response.Forbidden(c, "需要管理员登录")
+			return false
+		}
+	}
+	return true
 }
 
 // Status returns the plugin's passive runtime status for the config UI. It is

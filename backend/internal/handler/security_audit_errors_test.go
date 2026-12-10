@@ -108,6 +108,42 @@ func TestPromptGuardOpenAIAndClaudeErrorEnvelopesGolden(t *testing.T) {
 	}
 }
 
+func TestSessionModerationBlockedHTTPEnvelopes(t *testing.T) {
+	decision := &securityaudit.Decision{
+		Kind: securityaudit.DecisionBlock, HTTPStatus: http.StatusForbidden,
+		ErrorCode:     securityaudit.ErrorCodeSessionModerationBlocked,
+		ClientMessage: "会话已封禁 (request_id: request-error-golden)",
+	}
+	for _, test := range []struct {
+		name      string
+		write     func(*gin.Context, *securityaudit.Decision)
+		anthropic bool
+	}{
+		{"openai", (&OpenAIGatewayHandler{}).openAISecurityAuditError, false},
+		{"chat_completions", (&GatewayHandler{}).openAISecurityAuditError, false},
+		{"responses", (&GatewayHandler{}).responsesSecurityAuditError, false},
+		{"messages", (&GatewayHandler{}).anthropicSecurityAuditError, true},
+		{"anthropic_openai", (&OpenAIGatewayHandler{}).anthropicSecurityAuditError, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c, recorder := securityAuditErrorTestContext(t)
+			test.write(c, decision)
+			require.True(t, c.IsAborted())
+			require.Equal(t, http.StatusForbidden, recorder.Code)
+			payload := decodeErrorJSON(t, recorder)
+			if test.anthropic {
+				require.Equal(t, map[string]any{
+					"type": "error", "error": map[string]any{"type": "permission_error", "message": decision.ClientMessage},
+				}, payload)
+				return
+			}
+			require.Equal(t, map[string]any{"error": map[string]any{
+				"type": "new_api_error", "code": decision.ErrorCode, "message": decision.ClientMessage,
+			}}, payload)
+		})
+	}
+}
+
 func TestPromptGuardGeminiErrorEnvelopeGolden(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, kind := range []securityaudit.DecisionKind{securityaudit.DecisionBlock, securityaudit.DecisionUnavailable, securityaudit.DecisionInvalid} {

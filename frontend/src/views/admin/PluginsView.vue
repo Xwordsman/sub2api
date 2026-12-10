@@ -340,6 +340,7 @@ import {
   type PluginInstallation,
   type PluginUISession,
 } from "@/api/admin";
+import { moderationMethods, type ModerationOperation } from "@/api/admin/plugins";
 import { useAppStore } from "@/stores";
 import AppLayout from "@/components/layout/AppLayout.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
@@ -358,12 +359,14 @@ interface PluginBridgeMessage {
   type?: string;
   request_id?: string;
   config?: unknown;
+  operation?: string;
+  values?: unknown;
   height?: unknown;
   level?: unknown;
   message?: unknown;
 }
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const appStore = useAppStore();
 const pluginStepUp = useStepUp();
 const plugins = ref<PluginInstallation[]>([]);
@@ -381,6 +384,10 @@ const iframeHeight = ref(640);
 const pluginFrameLoaded = ref(false);
 const pendingBridgeRequests = new Map<string, number>();
 let uiSessionVersion = 0;
+
+function isModerationOperation(operation: unknown): operation is ModerationOperation {
+  return typeof operation === "string" && Object.prototype.hasOwnProperty.call(moderationMethods, operation);
+}
 
 function errorMessage(error: unknown): string {
   if (typeof error === "object" && error !== null && "message" in error) {
@@ -566,10 +573,10 @@ function handlePluginFrameLoad(): void {
   uiLoading.value = false;
 }
 
-function registerBridgeRequest(requestID: string): void {
+function registerBridgeRequest(requestID: string, duration = 30_000): void {
   const timeout = window.setTimeout(() => {
     pendingBridgeRequests.delete(requestID);
-  }, 30_000);
+  }, duration);
   pendingBridgeRequests.set(requestID, timeout);
 }
 
@@ -618,10 +625,11 @@ async function handleBridgeMessage(event: MessageEvent): Promise<void> {
     message.type === "config.load" ||
     message.type === "config.save" ||
     message.type === "config.test" ||
+    message.type === "moderation.admin" ||
     message.type === "plugin.status";
   if (expectsResponse) {
     if (!requestID || pendingBridgeRequests.has(requestID)) return;
-    registerBridgeRequest(requestID);
+    registerBridgeRequest(requestID, message.type === "moderation.admin" ? 360_000 : 30_000);
   }
 
   try {
@@ -629,6 +637,22 @@ async function handleBridgeMessage(event: MessageEvent): Promise<void> {
       case "sub2api.plugin.ready":
         uiLoading.value = false;
         break;
+      case "moderation.admin": {
+        if (
+          !configPlugin.value.manifest.capabilities.some(
+            (capability) => capability.id === "gateway.session_moderation.v1",
+          ) || !isModerationOperation(message.operation)
+        ) throw new Error(t("admin.plugins.bridgeRejected"));
+        const operation = message.operation;
+        const values = message.values;
+        if (!values || typeof values !== "object" || Array.isArray(values)) {
+          throw new Error(t("admin.plugins.bridgeRejected"));
+        }
+        const invoke = () => adminAPI.plugins.moderation(operation, values as Record<string, unknown>);
+        const result = operation === "settings" || operation === "test" ? await pluginStepUp.run(invoke) : await invoke();
+        postBridgeResult(message, { ok: true, result, locale: locale.value });
+        break;
+      }
       case "config.load": {
         const config = await adminAPI.plugins.getConfig(configPlugin.value.id);
         postBridgeResult(message, { ok: true, config });

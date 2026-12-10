@@ -32,11 +32,11 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["id", "platform", "account_type"],
-        "properties": {
-          "id": { "const": "openai.oauth.outbound_transport.v1" },
-          "platform": { "const": "openai" },
-          "account_type": { "const": "oauth" }
-        }
+        "properties": { "id": {}, "platform": {}, "account_type": {} },
+        "oneOf": [
+          { "properties": { "id": { "const": "openai.oauth.outbound_transport.v1" }, "platform": { "const": "openai" }, "account_type": { "const": "oauth" } } },
+          { "properties": { "id": { "const": "gateway.session_moderation.v1" }, "platform": { "const": "gateway" }, "account_type": { "const": "session" } } }
+        ]
       }
     },
     "runtimes": {

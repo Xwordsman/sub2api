@@ -923,6 +923,11 @@ export default {
       deleted: 'Passkey 已删除。',
       deleteFailed: '删除 Passkey 失败。'
     },
+    moderationNotify: {
+      title: '会话审核通知', channel: '通知渠道', email: '账号邮箱', off: '关闭',
+      url: '公网 HTTPS 地址', token: '设备或应用令牌', save: '保存', saved: '通知偏好已保存',
+      updateHint: '如需更新已保存的通知目标，请重新填写目标信息。', failed: '保存通知偏好失败',
+    },
     balanceNotify: {
       title: '余额不足提醒',
       description: '当账户余额低于阈值时发送邮件提醒',

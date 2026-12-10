@@ -155,6 +155,33 @@ export async function createUISession(id: number): Promise<PluginUISession> {
   return data
 }
 
+export const moderationMethods = {
+  config: 'GET',
+  stats: 'GET',
+  summary: 'GET',
+  records: 'GET',
+  users: 'GET',
+  tokens: 'GET',
+  unblock: 'POST',
+  prompt_preview: 'POST',
+  test: 'POST',
+  settings: 'PUT'
+} as const
+
+export type ModerationOperation = keyof typeof moderationMethods
+
+export async function moderation(operation: ModerationOperation, values: Record<string, unknown>): Promise<unknown> {
+  const method = moderationMethods[operation]
+  const { data } = await apiClient.request({
+    url: `/admin/session_moderation/${operation}`,
+    method,
+    params: method === 'GET' ? values : undefined,
+    data: method === 'GET' ? undefined : values,
+    timeout: operation === 'test' ? 330000 : undefined
+  })
+  return data
+}
+
 export default {
   list,
   upload,
@@ -165,5 +192,6 @@ export default {
   saveConfig,
   test,
   status,
-  createUISession
+  createUISession,
+  moderation
 }
