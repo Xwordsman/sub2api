@@ -342,20 +342,14 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	emailVerified := userInfoClaims.EmailVerified
-	if emailVerified == nil && idClaims != nil {
-		emailVerified = idClaims.EmailVerified
-	}
 	if idClaims != nil && userInfoClaims.Subject != "" && idClaims.Subject != "" && strings.TrimSpace(userInfoClaims.Subject) != strings.TrimSpace(idClaims.Subject) {
 		redirectOAuthError(c, frontendCallback, "subject_mismatch", "userinfo subject does not match id_token", "")
 		return
 	}
 
 	identityKey := oidcIdentityKey(issuer, subject)
-	compatEmail := strings.TrimSpace(userInfoClaims.Email)
-	if compatEmail == "" && idClaims != nil {
-		compatEmail = strings.TrimSpace(idClaims.Email)
-	}
+	compatEmail, emailVerified := oidcResolveEmail(userInfoClaims, idClaims)
+	signedNextBuf := idClaims != nil && idClaims.Issuer == service.NextBufIssuer
 	email := oidcSyntheticEmailFromIdentityKey(identityKey)
 	username := firstNonEmpty(
 		userInfoClaims.Username,
@@ -379,12 +373,13 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		ProviderSubject: subject,
 	}
 	upstreamClaims := map[string]any{
-		"email":             email,
-		"username":          username,
-		"subject":           subject,
-		"issuer":            issuer,
-		"email_verified":    emailVerified != nil && *emailVerified,
-		"provider_fallback": strings.TrimSpace(cfg.ProviderName),
+		"email":                  email,
+		"username":               username,
+		"subject":                subject,
+		"issuer":                 issuer,
+		"email_verified":         emailVerified != nil && *emailVerified,
+		"email_verified_present": emailVerified != nil,
+		"provider_fallback":      strings.TrimSpace(cfg.ProviderName),
 		"suggested_display_name": firstNonEmpty(userInfoClaims.DisplayName, func() string {
 			if idClaims != nil {
 				return idClaims.Name
@@ -459,12 +454,9 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		}
 	}
 
-	// 快捷路径：当上游返回已验证邮箱、部署不要求额外确认且本地没有同邮箱账号时，
-	// 直接信任上游身份完成注册/登录，避免展示 choice 页。
-	if compatEmailUser == nil &&
-		strings.TrimSpace(compatEmail) != "" &&
-		emailVerified != nil && *emailVerified {
-		if handled := h.tryOIDCVerifiedEmailFastPath(
+	// 已有同邮箱账号必须由用户确认绑定。NextBuf 还可凭已验签的身份单独建号。
+	if compatEmailUser == nil && compatEmail != "" && (signedNextBuf || (emailVerified != nil && *emailVerified)) {
+		if handled := h.tryOIDCAutoSignup(
 			c,
 			frontendCallback,
 			redirectTo,
@@ -472,6 +464,7 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 			compatEmail,
 			username,
 			upstreamClaims,
+			signedNextBuf,
 		); handled {
 			return
 		}
@@ -873,15 +866,34 @@ func oidcFetchUserInfo(
 	return oidcParseUserInfo(resp.String(), cfg), nil
 }
 
+func oidcResolveEmail(info *oidcUserInfoClaims, id *oidcIDTokenClaims) (string, *bool) {
+	email := strings.TrimSpace(info.Email)
+	if email == "" {
+		if id == nil || strings.TrimSpace(id.Email) == "" {
+			return "", nil
+		}
+		return strings.TrimSpace(id.Email), id.EmailVerified
+	}
+	// Never transfer a verification claim to an address from a different source.
+	if info.EmailVerified == nil && id != nil && strings.EqualFold(email, strings.TrimSpace(id.Email)) {
+		return email, id.EmailVerified
+	}
+	return email, info.EmailVerified
+}
+
 func oidcParseUserInfo(body string, cfg config.OIDCConnectConfig) *oidcUserInfoClaims {
 	claims := &oidcUserInfoClaims{}
-	claims.Email = firstNonEmpty(
-		getGJSON(body, cfg.UserInfoEmailPath),
-		getGJSON(body, "email"),
-		getGJSON(body, "user.email"),
-		getGJSON(body, "data.email"),
-		getGJSON(body, "attributes.email"),
-	)
+	for _, path := range []string{strings.TrimSpace(cfg.UserInfoEmailPath), "email", "user.email", "data.email", "attributes.email"} {
+		claims.Email = strings.TrimSpace(getGJSON(body, path))
+		if claims.Email == "" {
+			continue
+		}
+		verifiedPath := path[:strings.LastIndexByte(path, '.')+1] + "email_verified"
+		if verified, ok := getGJSONBool(body, verifiedPath); ok {
+			claims.EmailVerified = &verified
+		}
+		break
+	}
 	claims.Username = firstNonEmpty(
 		getGJSON(body, cfg.UserInfoUsernamePath),
 		getGJSON(body, "preferred_username"),
@@ -898,9 +910,6 @@ func oidcParseUserInfo(body string, cfg config.OIDCConnectConfig) *oidcUserInfoC
 		getGJSON(body, "uid"),
 		getGJSON(body, "user.id"),
 	)
-	if verified, ok := getGJSONBool(body, "email_verified"); ok {
-		claims.EmailVerified = &verified
-	}
 	claims.DisplayName = firstNonEmpty(
 		getGJSON(body, "name"),
 		getGJSON(body, "nickname"),
@@ -916,7 +925,6 @@ func oidcParseUserInfo(body string, cfg config.OIDCConnectConfig) *oidcUserInfoC
 		getGJSON(body, "user.avatar"),
 		getGJSON(body, "user.avatar_url"),
 	)
-	claims.Email = strings.TrimSpace(claims.Email)
 	claims.Username = strings.TrimSpace(claims.Username)
 	claims.Subject = strings.TrimSpace(claims.Subject)
 	claims.DisplayName = strings.TrimSpace(claims.DisplayName)
@@ -1222,9 +1230,8 @@ func oidcClearCookie(c *gin.Context, name string, secure bool) {
 	})
 }
 
-// tryOIDCVerifiedEmailFastPath 在 OIDC 上游已返回已验证邮箱时尝试跳过 choice/pending 页。
-// 返回 true 表示已经写出重定向响应；返回 false 表示调用方应继续回退到常规 choice 流程。
-func (h *AuthHandler) tryOIDCVerifiedEmailFastPath(
+// 返回 false 时调用方继续常规的账号选择流程。
+func (h *AuthHandler) tryOIDCAutoSignup(
 	c *gin.Context,
 	frontendCallback string,
 	redirectTo string,
@@ -1232,6 +1239,7 @@ func (h *AuthHandler) tryOIDCVerifiedEmailFastPath(
 	compatEmail string,
 	username string,
 	upstreamClaims map[string]any,
+	signedNextBuf bool,
 ) bool {
 	if h == nil || h.authService == nil || h.settingSvc == nil {
 		return false
@@ -1244,42 +1252,43 @@ func (h *AuthHandler) tryOIDCVerifiedEmailFastPath(
 		return false
 	}
 	if err := h.ensureBackendModeAllowsNewUserLogin(ctx); err != nil {
-		log.Printf("[OIDC OAuth] verified-email fast path blocked by backend mode: reason=%s", infraerrors.Reason(err))
+		log.Printf("[OIDC OAuth] automatic signup blocked by backend mode: reason=%s", infraerrors.Reason(err))
 		clearOAuthPendingSessionCookie(c, isRequestHTTPS(c))
 		clearOAuthPendingBrowserCookie(c, isRequestHTTPS(c))
 		redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
 		return true
 	}
 
-	verifiedEmail := strings.TrimSpace(strings.ToLower(compatEmail))
+	email := strings.TrimSpace(strings.ToLower(compatEmail))
+	verified, _ := upstreamClaims["email_verified"].(bool)
 	upstreamMetadata := make(map[string]any, len(upstreamClaims)+1)
 	for k, v := range upstreamClaims {
 		upstreamMetadata[k] = v
 	}
-	if syntheticEmail := pendingSessionStringValue(upstreamClaims, "email"); syntheticEmail != "" && !strings.EqualFold(syntheticEmail, verifiedEmail) {
+	if syntheticEmail := pendingSessionStringValue(upstreamClaims, "email"); syntheticEmail != "" && !strings.EqualFold(syntheticEmail, email) {
 		upstreamMetadata["synthetic_email"] = syntheticEmail
 	}
-	upstreamMetadata["email"] = verifiedEmail
+	upstreamMetadata["email"] = email
 	input := service.EmailOAuthIdentityInput{
 		ProviderType:     strings.TrimSpace(identity.ProviderType),
 		ProviderKey:      strings.TrimSpace(identity.ProviderKey),
 		ProviderSubject:  strings.TrimSpace(identity.ProviderSubject),
-		Email:            verifiedEmail,
-		EmailVerified:    true,
+		Email:            email,
+		EmailVerified:    verified,
 		Username:         strings.TrimSpace(username),
 		DisplayName:      pendingSessionStringValue(upstreamClaims, "suggested_display_name"),
 		AvatarURL:        pendingSessionStringValue(upstreamClaims, "suggested_avatar_url"),
 		UpstreamMetadata: upstreamMetadata,
 	}
-	tokenPair, _, err := h.authService.LoginOrRegisterVerifiedEmailOAuthWithSignupCodes(
-		ctx,
-		input,
-		"",
-		"",
-		readOAuthPromoCode(c),
-	)
+	var tokenPair *service.TokenPair
+	var err error
+	if signedNextBuf {
+		tokenPair, err = h.authService.RegisterNextBufOIDC(ctx, input, readOAuthPromoCode(c))
+	} else {
+		tokenPair, _, err = h.authService.LoginOrRegisterVerifiedEmailOAuthWithSignupCodes(ctx, input, "", "", readOAuthPromoCode(c))
+	}
 	if err != nil {
-		log.Printf("[OIDC OAuth] verified-email fast path skipped: reason=%s", infraerrors.Reason(err))
+		log.Printf("[OIDC OAuth] automatic signup skipped: reason=%s", infraerrors.Reason(err))
 		return false
 	}
 

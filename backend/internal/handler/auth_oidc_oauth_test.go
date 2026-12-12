@@ -941,7 +941,7 @@ func TestTryOIDCVerifiedEmailFastPathCreatesUserAndIdentity(t *testing.T) {
 		ProviderKey:     "https://issuer.example.com",
 		ProviderSubject: "fast-path-subject",
 	}
-	completed := handler.tryOIDCVerifiedEmailFastPath(
+	completed := handler.tryOIDCAutoSignup(
 		c,
 		"/auth/oidc/callback",
 		"/dashboard",
@@ -949,9 +949,11 @@ func TestTryOIDCVerifiedEmailFastPathCreatesUserAndIdentity(t *testing.T) {
 		"fastpath@example.com",
 		"fastpath_user",
 		map[string]any{
+			"email_verified":         true,
 			"suggested_display_name": "Fast Path",
 			"suggested_avatar_url":   "",
 		},
+		false,
 	)
 	require.True(t, completed)
 	require.Equal(t, http.StatusFound, recorder.Code)
@@ -1103,14 +1105,15 @@ func TestTryOIDCVerifiedEmailFastPathSkippedWhenInvitationCodeRequired(t *testin
 		ProviderKey:     "https://issuer.example.com",
 		ProviderSubject: "fast-path-skipped-invitation",
 	}
-	completed := handler.tryOIDCVerifiedEmailFastPath(
+	completed := handler.tryOIDCAutoSignup(
 		c,
 		"/auth/oidc/callback",
 		"/dashboard",
 		identity,
 		"invite-only@example.com",
 		"invite_only_user",
-		map[string]any{},
+		map[string]any{"email_verified": true},
+		false,
 	)
 	require.False(t, completed)
 	require.NotEqual(t, http.StatusFound, recorder.Code)
@@ -1137,14 +1140,15 @@ func TestTryOIDCVerifiedEmailFastPathSkippedWhenForceEmailEnabled(t *testing.T) 
 		ProviderKey:     "https://issuer.example.com",
 		ProviderSubject: "fast-path-skipped-force-email",
 	}
-	completed := handler.tryOIDCVerifiedEmailFastPath(
+	completed := handler.tryOIDCAutoSignup(
 		c,
 		"/auth/oidc/callback",
 		"/dashboard",
 		identity,
 		"force-email@example.com",
 		"force_email_user",
-		map[string]any{},
+		map[string]any{"email_verified": true},
+		false,
 	)
 	require.False(t, completed)
 
@@ -1154,12 +1158,14 @@ func TestTryOIDCVerifiedEmailFastPathSkippedWhenForceEmailEnabled(t *testing.T) 
 }
 
 type oidcProviderFixture struct {
+	Issuer            string
 	Subject           string
 	PreferredUsername string
 	DisplayName       string
 	AvatarURL         string
 	Email             string
 	EmailVerified     bool
+	OmitVerification  bool
 }
 
 func newOIDCOAuthTestHandler(t *testing.T, invitationEnabled bool, oauthCfg config.OIDCConnectConfig) *AuthHandler {
@@ -1250,7 +1256,6 @@ func newOIDCTestProvider(t *testing.T, fixture oidcProviderFixture) (config.OIDC
 		"email_verified":     fixture.EmailVerified,
 	}
 
-	var issuer string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/token":
@@ -1264,7 +1269,7 @@ func newOIDCTestProvider(t *testing.T, fixture oidcProviderFixture) (config.OIDC
 		}
 	}))
 
-	issuer = server.URL
+	issuer := firstNonEmpty(fixture.Issuer, server.URL)
 	now := time.Now()
 	claims := oidcIDTokenClaims{
 		Email:             fixture.Email,
@@ -1281,6 +1286,10 @@ func newOIDCTestProvider(t *testing.T, fixture oidcProviderFixture) (config.OIDC
 			ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute)),
 		},
 	}
+	if fixture.OmitVerification {
+		delete(userInfoPayload, "email_verified")
+		claims.EmailVerified = nil
+	}
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	token.Header["kid"] = kid
 	tokenResponse.IDToken, err = token.SignedString(privateKey)
@@ -1292,10 +1301,10 @@ func newOIDCTestProvider(t *testing.T, fixture oidcProviderFixture) (config.OIDC
 		ClientID:             "oidc-client",
 		ClientSecret:         "oidc-secret",
 		IssuerURL:            issuer,
-		AuthorizeURL:         issuer + "/authorize",
-		TokenURL:             issuer + "/token",
-		UserInfoURL:          issuer + "/userinfo",
-		JWKSURL:              issuer + "/jwks",
+		AuthorizeURL:         server.URL + "/authorize",
+		TokenURL:             server.URL + "/token",
+		UserInfoURL:          server.URL + "/userinfo",
+		JWKSURL:              server.URL + "/jwks",
 		Scopes:               "openid profile email",
 		RedirectURL:          "https://api.example.com/api/v1/auth/oauth/oidc/callback",
 		FrontendRedirectURL:  "/auth/oidc/callback",
