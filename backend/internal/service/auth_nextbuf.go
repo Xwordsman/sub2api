@@ -20,6 +20,9 @@ func (s *AuthService) RegisterNextBufOIDC(ctx context.Context, input EmailOAuthI
 	if input.ProviderType != "oidc" || input.ProviderKey != NextBufIssuer || strings.TrimSpace(input.ProviderSubject) == "" {
 		return nil, ErrRegDisabled
 	}
+	if !input.EmailVerified {
+		return nil, infraerrors.Forbidden("OAUTH_EMAIL_NOT_VERIFIED", "oauth email is not verified")
+	}
 	if s.settingService.IsInvitationCodeEnabled(ctx) {
 		return nil, ErrOAuthInvitationRequired
 	}
@@ -35,24 +38,8 @@ func (s *AuthService) RegisterNextBufOIDC(ctx context.Context, input EmailOAuthI
 		return nil, ErrEmailBlocked
 	}
 
-	// An unconfirmed address is profile data only. The reserved local address
-	// cannot be used for email sign-in or password recovery.
-	localEmail := email
-	if !input.EmailVerified {
-		exists, err := s.existsByEmailOrAlias(ctx, email)
-		if err != nil {
-			return nil, ErrServiceUnavailable
-		}
-		if exists {
-			return nil, ErrEmailExists
-		}
-		localEmail, _ = input.UpstreamMetadata["synthetic_email"].(string)
-		if !strings.HasSuffix(localEmail, OIDCConnectSyntheticEmailDomain) {
-			return nil, ErrEmailReserved
-		}
-	}
 	plan := s.resolveSignupGrantPlan(ctx, "oidc")
-	user, err := s.newEmailOAuthUser(ctx, localEmail, input.Username, "oidc", plan)
+	user, err := s.newEmailOAuthUser(ctx, email, input.Username, "oidc", plan)
 	if err != nil {
 		return nil, err
 	}

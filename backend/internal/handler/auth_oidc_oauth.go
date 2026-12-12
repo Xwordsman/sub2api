@@ -454,9 +454,12 @@ func (h *AuthHandler) OIDCOAuthCallback(c *gin.Context) {
 		}
 	}
 
-	// 已有同邮箱账号必须由用户确认绑定。NextBuf 还可凭已验签的身份单独建号。
-	if compatEmailUser == nil && compatEmail != "" && (signedNextBuf || (emailVerified != nil && *emailVerified)) {
-		if handled := h.tryOIDCAutoSignup(
+	// 快捷路径：当上游返回已验证邮箱、部署不要求额外确认且本地没有同邮箱账号时，
+	// 直接信任上游身份完成注册/登录，避免展示 choice 页。
+	if compatEmailUser == nil &&
+		strings.TrimSpace(compatEmail) != "" &&
+		emailVerified != nil && *emailVerified {
+		if handled := h.tryOIDCVerifiedEmailFastPath(
 			c,
 			frontendCallback,
 			redirectTo,
@@ -1230,8 +1233,9 @@ func oidcClearCookie(c *gin.Context, name string, secure bool) {
 	})
 }
 
-// 返回 false 时调用方继续常规的账号选择流程。
-func (h *AuthHandler) tryOIDCAutoSignup(
+// tryOIDCVerifiedEmailFastPath 在 OIDC 上游已返回已验证邮箱时尝试跳过 choice/pending 页。
+// 返回 true 表示已经写出重定向响应；返回 false 表示调用方应继续回退到常规 choice 流程。
+func (h *AuthHandler) tryOIDCVerifiedEmailFastPath(
 	c *gin.Context,
 	frontendCallback string,
 	redirectTo string,
@@ -1252,7 +1256,7 @@ func (h *AuthHandler) tryOIDCAutoSignup(
 		return false
 	}
 	if err := h.ensureBackendModeAllowsNewUserLogin(ctx); err != nil {
-		log.Printf("[OIDC OAuth] automatic signup blocked by backend mode: reason=%s", infraerrors.Reason(err))
+		log.Printf("[OIDC OAuth] verified-email fast path blocked by backend mode: reason=%s", infraerrors.Reason(err))
 		clearOAuthPendingSessionCookie(c, isRequestHTTPS(c))
 		clearOAuthPendingBrowserCookie(c, isRequestHTTPS(c))
 		redirectOAuthError(c, frontendCallback, "login_blocked", infraerrors.Reason(err), infraerrors.Message(err))
@@ -1288,7 +1292,7 @@ func (h *AuthHandler) tryOIDCAutoSignup(
 		tokenPair, _, err = h.authService.LoginOrRegisterVerifiedEmailOAuthWithSignupCodes(ctx, input, "", "", readOAuthPromoCode(c))
 	}
 	if err != nil {
-		log.Printf("[OIDC OAuth] automatic signup skipped: reason=%s", infraerrors.Reason(err))
+		log.Printf("[OIDC OAuth] verified-email fast path skipped: reason=%s", infraerrors.Reason(err))
 		return false
 	}
 

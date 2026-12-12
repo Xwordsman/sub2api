@@ -58,13 +58,16 @@ func nextBufCallback(t *testing.T, handler *AuthHandler) string {
 func TestOIDCNextBufSignupWithPublicRegistrationDisabled(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name     string
-		verified bool
-		missing  bool
+		name                string
+		verified            bool
+		missing             bool
+		requireVerification bool
 	}{
-		{"verified email", true, false},
-		{"unconfirmed email", false, false},
-		{"missing verification claim", false, true},
+		{name: "verified email", verified: true, requireVerification: true},
+		{name: "unconfirmed email", requireVerification: true},
+		{name: "missing verification claim", missing: true, requireVerification: true},
+		{name: "unconfirmed email with optional verification"},
+		{name: "missing claim with optional verification", missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, cleanup := newOIDCTestProvider(t, oidcProviderFixture{
@@ -73,24 +76,35 @@ func TestOIDCNextBufSignupWithPublicRegistrationDisabled(t *testing.T) {
 			})
 			t.Cleanup(cleanup)
 			handler, client := newOIDCOAuthHandlerAndClientWithSettings(t, false, cfg, map[string]string{
-				service.SettingKeyRegistrationEnabled: "false",
+				service.SettingKeyRegistrationEnabled:             "false",
+				service.SettingKeyOIDCConnectRequireEmailVerified: boolSettingValue(tc.requireVerification),
 			})
 			t.Cleanup(func() { _ = client.Close() })
 			_, _, err := handler.authService.Register(ctx, "local@example.com", "local-test")
 			require.ErrorIs(t, err, service.ErrRegDisabled)
 
 			location := nextBufCallback(t, handler)
+			if !tc.verified {
+				require.NotContains(t, location, "access_token=")
+				require.NotContains(t, location, "refresh_token=")
+				require.Zero(t, client.User.Query().CountX(ctx))
+				require.Zero(t, client.AuthIdentity.Query().CountX(ctx))
+				if tc.requireVerification {
+					require.Contains(t, location, "email_not_verified")
+					require.Zero(t, client.PendingAuthSession.Query().CountX(ctx))
+				} else {
+					require.Equal(t, "/auth/oidc/callback", location)
+					require.Equal(t, 1, client.PendingAuthSession.Query().CountX(ctx))
+				}
+				return
+			}
 			require.Contains(t, location, "access_token=")
 			require.Contains(t, location, "refresh_token=")
 			require.Zero(t, client.PendingAuthSession.Query().CountX(ctx))
 			user := client.User.Query().OnlyX(ctx)
 			require.Equal(t, "oidc", user.SignupSource)
-			if tc.verified {
-				require.Equal(t, "member@example.com", user.Email)
-			} else {
-				require.Equal(t, oidcSyntheticEmailFromIdentityKey(oidcIdentityKey(service.NextBufIssuer, "member")), user.Email)
-			}
-			require.Equal(t, tc.verified, client.AuthIdentity.Query().Where(authidentity.ProviderTypeEQ("email")).ExistX(ctx))
+			require.Equal(t, "member@example.com", user.Email)
+			require.True(t, client.AuthIdentity.Query().Where(authidentity.ProviderTypeEQ("email")).ExistX(ctx))
 			identity := client.AuthIdentity.Query().Where(authidentity.ProviderTypeEQ("oidc")).OnlyX(ctx)
 			require.Equal(t, user.ID, identity.UserID)
 			require.Equal(t, service.NextBufIssuer, identity.ProviderKey)
@@ -116,7 +130,6 @@ func TestOIDCNextBufSignupGuards(t *testing.T) {
 		value   string
 	}{
 		{"unsigned", service.SettingKeyOIDCConnectValidateIDToken, "false"},
-		{"require verification", service.SettingKeyOIDCConnectRequireEmailVerified, "true"},
 		{"invitation", service.SettingKeyInvitationCodeEnabled, "true"},
 		{"force local email", service.SettingKeyForceEmailOnThirdPartySignup, "true"},
 		{"backend only", service.SettingKeyBackendModeEnabled, "true"},
@@ -131,7 +144,7 @@ func TestOIDCNextBufSignupGuards(t *testing.T) {
 				issuer = "https://www.nextbuf.com.example.org"
 			}
 			cfg, cleanup := newOIDCTestProvider(t, oidcProviderFixture{
-				Issuer: issuer, Subject: "member", Email: "member@example.com",
+				Issuer: issuer, Subject: "member", Email: "member@example.com", EmailVerified: true,
 			})
 			t.Cleanup(cleanup)
 			settings := map[string]string{service.SettingKeyRegistrationEnabled: "false"}
@@ -150,6 +163,21 @@ func TestOIDCNextBufSignupGuards(t *testing.T) {
 			require.Zero(t, client.AuthIdentity.Query().CountX(ctx))
 		})
 	}
+}
+
+func TestRegisterNextBufOIDCRejectsUnverifiedEmail(t *testing.T) {
+	ctx := context.Background()
+	handler, client := newOAuthPendingFlowTestHandler(t, false)
+	t.Cleanup(func() { _ = client.Close() })
+	pair, err := handler.authService.RegisterNextBufOIDC(ctx, service.EmailOAuthIdentityInput{
+		ProviderType: "oidc", ProviderKey: service.NextBufIssuer, ProviderSubject: "member",
+		Email: "member@example.com", EmailVerified: false,
+		UpstreamMetadata: map[string]any{"synthetic_email": "oidc-member@oidc-connect.invalid"},
+	}, "")
+	require.ErrorContains(t, err, "OAUTH_EMAIL_NOT_VERIFIED")
+	require.Nil(t, pair)
+	require.Zero(t, client.User.Query().CountX(ctx))
+	require.Zero(t, client.AuthIdentity.Query().CountX(ctx))
 }
 
 func TestOIDCNextBufSignupRollsBackOnIdentityConflict(t *testing.T) {

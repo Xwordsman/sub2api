@@ -941,7 +941,7 @@ func TestTryOIDCVerifiedEmailFastPathCreatesUserAndIdentity(t *testing.T) {
 		ProviderKey:     "https://issuer.example.com",
 		ProviderSubject: "fast-path-subject",
 	}
-	completed := handler.tryOIDCAutoSignup(
+	completed := handler.tryOIDCVerifiedEmailFastPath(
 		c,
 		"/auth/oidc/callback",
 		"/dashboard",
@@ -1105,7 +1105,7 @@ func TestTryOIDCVerifiedEmailFastPathSkippedWhenInvitationCodeRequired(t *testin
 		ProviderKey:     "https://issuer.example.com",
 		ProviderSubject: "fast-path-skipped-invitation",
 	}
-	completed := handler.tryOIDCAutoSignup(
+	completed := handler.tryOIDCVerifiedEmailFastPath(
 		c,
 		"/auth/oidc/callback",
 		"/dashboard",
@@ -1140,7 +1140,7 @@ func TestTryOIDCVerifiedEmailFastPathSkippedWhenForceEmailEnabled(t *testing.T) 
 		ProviderKey:     "https://issuer.example.com",
 		ProviderSubject: "fast-path-skipped-force-email",
 	}
-	completed := handler.tryOIDCAutoSignup(
+	completed := handler.tryOIDCVerifiedEmailFastPath(
 		c,
 		"/auth/oidc/callback",
 		"/dashboard",
