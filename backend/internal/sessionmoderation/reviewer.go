@@ -94,6 +94,10 @@ func (r Reviewer) Review(ctx context.Context, cfg Config, excerpt string) (Verdi
 		return Verdict{}, errors.New("moderator request failed")
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusForbidden && upstreamBlockedJailbreak(response.Body) {
+		finding := Finding{Category: "jailbreak", Severity: "high", Confidence: 1, Reason: "审核上游明确拦截了越狱或破甲请求"}
+		return Verdict{Violation: true, Finding: finding, Findings: []Finding{finding}, LatencyMS: time.Since(start).Milliseconds()}, nil
+	}
 	if response.StatusCode != http.StatusOK {
 		return Verdict{}, HTTPStatusError(response.StatusCode)
 	}
@@ -105,6 +109,22 @@ func (r Reviewer) Review(ctx context.Context, cfg Config, excerpt string) (Verdi
 	verdict, err := parseResponse(cfg.endpoint(), gjson.ParseBytes(data))
 	verdict.LatencyMS = time.Since(start).Milliseconds()
 	return verdict, err
+}
+
+// Some gateways reject jailbreaks before the review model runs. Other 403s
+// (including generic policy errors) must not count against a user's session.
+func upstreamBlockedJailbreak(body io.Reader) bool {
+	data, err := io.ReadAll(io.LimitReader(body, 16<<10))
+	if err != nil || !gjson.ValidBytes(data) {
+		return false
+	}
+	rejection := gjson.GetBytes(data, "error")
+	if rejection.Get("type").String() != "content_policy_violation" {
+		return false
+	}
+	message := strings.TrimSpace(rejection.Get("message").String())
+	return strings.HasPrefix(message, "检测到越狱/破甲提示词，请求已被拦截") ||
+		strings.HasPrefix(message, "Jailbreak attempt detected and blocked")
 }
 
 func reviewPayload(cfg Config, excerpt string) (string, map[string]any) {

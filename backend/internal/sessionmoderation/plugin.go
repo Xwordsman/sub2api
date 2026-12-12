@@ -21,7 +21,7 @@ import (
 )
 
 const PluginID = pluginv1.SessionModerationPluginID
-const PluginVersion = "1.0.0"
+const PluginVersion = "1.0.1"
 
 type Plugin struct {
 	pluginv1.UnimplementedTransportPluginServer

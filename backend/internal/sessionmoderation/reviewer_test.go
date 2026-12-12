@@ -2,12 +2,52 @@ package sessionmoderation
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestReviewerUpstreamJailbreakBlock(t *testing.T) {
+	const blocked = `{"error":{"type":"content_policy_violation","message":"检测到越狱/破甲提示词，请求已被拦截。请调整输入后重试。 / Jailbreak attempt detected and blocked. Please revise your input."}}`
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+		match  bool
+	}{
+		{"bilingual", 403, blocked, true},
+		{"english", 403, `{"error":{"type":"content_policy_violation","message":"Jailbreak attempt detected and blocked."}}`, true},
+		{"permission", 403, `{"error":{"type":"permission_denied","message":"Jailbreak attempt detected and blocked."}}`, false},
+		{"unclassified", 403, `{"error":{"type":"content_policy_violation","message":"Content blocked"}}`, false},
+		{"invalid", 403, blocked + "!", false},
+		{"rate limit", 429, blocked, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(test.status)
+				_, _ = w.Write([]byte(test.body))
+			}))
+			defer server.Close()
+			cfg := Defaults()
+			cfg.APIBaseURL = server.URL
+			verdict, err := (Reviewer{}).Review(context.Background(), cfg, "sample")
+			if !test.match {
+				require.ErrorIs(t, err, HTTPStatusError(test.status))
+				require.False(t, verdict.Violation)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "jailbreak", verdict.Category)
+			require.True(t, verdict.policy(cfg).Enforced)
+			cfg.EnforcedCategories = []string{"sexual"}
+			require.True(t, verdict.policy(cfg).Allowed)
+		})
+	}
+}
 
 func TestReviewerParsing(t *testing.T) {
 	for _, test := range []struct {

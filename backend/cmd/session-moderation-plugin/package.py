@@ -34,7 +34,7 @@ def main():
         'schema_version': 1,
         'id': 'sub2api.session-moderation',
         'name': '会话审核 / Session Moderation',
-        'version': '1.0.0',
+        'version': '1.0.1',
         'requires': {
             'sub2api': f'>={host_version}',
             'recommended_sub2api_version': host_version,
