@@ -268,6 +268,15 @@ func (e *EasyPay) resolveURLs(req payment.CreatePaymentRequest) (string, string)
 	returnURL := req.ReturnURL
 	if returnURL == "" {
 		returnURL = e.config["returnUrl"]
+	} else if strings.EqualFold(e.apiBase(), "https://www.nextbuf.com/pay") {
+		// NextBuf rejects nested EasyPay fields in signed values and adds
+		// out_trade_no itself on return. Keep the order ID and resume token.
+		if parsed, err := url.Parse(returnURL); err == nil {
+			query := parsed.Query()
+			query.Del("out_trade_no")
+			parsed.RawQuery = query.Encode()
+			returnURL = parsed.String()
+		}
 	}
 	return notifyURL, returnURL
 }
