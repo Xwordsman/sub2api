@@ -4,10 +4,44 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 )
+
+func TestEasyPayNextBufReturnURL(t *testing.T) {
+	const result = "https://example.com/payment/result?order_id=42&resume_token=token&status=success"
+	req := payment.CreatePaymentRequest{
+		OrderID:     "sub2-order-42",
+		PaymentType: "nextbuf",
+		Amount:      "10.00",
+		NotifyURL:   "https://example.com/api/v1/payment/webhook/easypay",
+		ReturnURL:   "https://example.com/payment/result?order_id=42&out_trade_no=sub2-order-42&resume_token=token&status=success",
+	}
+	for _, tc := range []struct{ base, want string }{
+		{"https://www.nextbuf.com/pay/mapi.php", result},
+		{"https://pay.example.com/pay", req.ReturnURL},
+	} {
+		provider := newTestEasyPay(t, tc.base)
+		provider.config["paymentMode"] = paymentModePopup
+		resp, err := provider.CreatePayment(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payURL, err := url.Parse(resp.PayURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := payURL.Query()
+		if got := params.Get("return_url"); got != tc.want {
+			t.Errorf("%s return_url = %q, want %q", tc.base, got, tc.want)
+		}
+		if params.Get("out_trade_no") != req.OrderID || params.Get("notify_url") != req.NotifyURL {
+			t.Errorf("%s did not preserve the order reference and notification endpoint", tc.base)
+		}
+	}
+}
 
 // issue #6292: mapi.php 上游若回相对形式的 payurl/payurl2/qrcode，网关原样
 // 落库，前端把 qr_code 直接喂给 QRCode.toCanvas，扫出来是一段裸路径；pay_url 则在
