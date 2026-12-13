@@ -2,6 +2,7 @@ package sessionmoderation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -50,6 +53,76 @@ func TestSamplingSchedule(t *testing.T) {
 	require.Equal(t, int64(4), e.counts["checked"])
 	require.Equal(t, int64(1), e.counts["errors"])
 	require.Empty(t, e.pending)
+}
+
+func TestManualSessionUnblock(t *testing.T) {
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":{"type":"content_policy_violation","message":"Jailbreak attempt detected and blocked."}}`)
+	}))
+	defer server.Close()
+	cfg := Defaults()
+	cfg.Enabled, cfg.Synchronous, cfg.Action, cfg.CheckEvery = true, true, "block", 1
+	cfg.APIBaseURL, cfg.Model = server.URL, "fixture"
+	for _, storage := range []string{"memory", "redis"} {
+		t.Run(storage, func(t *testing.T) {
+			var client *redis.Client
+			if storage == "redis" {
+				client = redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+			}
+			store, err := openRecords(ctx, cfg, ":memory:")
+			require.NoError(t, err)
+			e := newEngine(cfg, newStateStore(client), store, Reviewer{}, nil)
+			defer e.close()
+			plugin := &Plugin{engine: e}
+			request := pluginv1.ModerationRequest{UserID: 18, SessionKey: "18:s:" + strings.Repeat("a", 24), Path: "/v1/responses", Excerpt: "user: fixture"}
+			other := request
+			other.SessionKey = "18:p:" + strings.Repeat("b", 24)
+			require.True(t, e.check(ctx, other).Block)
+			require.True(t, e.check(ctx, request).Block)
+			records := func() []Record {
+				payload, err := json.Marshal(Filter{SessionKey: request.SessionKey, PageSize: 10})
+				require.NoError(t, err)
+				page, err := plugin.Admin(ctx, pluginv1.ModerationAdminRequest{Operation: "records", Root: true, Payload: payload})
+				require.NoError(t, err)
+				return page.(RecordPage).Items
+			}
+			unblock := func(until int64) bool {
+				payload, err := json.Marshal(map[string]any{"session_key": request.SessionKey, "blocked_until_ms": until})
+				require.NoError(t, err)
+				response, err := plugin.Admin(ctx, pluginv1.ModerationAdminRequest{Operation: "unblock", Payload: payload})
+				require.NoError(t, err)
+				return response.(map[string]bool)["unblocked"]
+			}
+			first := records()[0]
+			require.True(t, first.SessionBlocked)
+			require.Greater(t, first.BlockedUntilMS, time.Now().UnixMilli())
+			require.Contains(t, first.Reason, "HTTP 403")
+			require.NotContains(t, first.Reason, "1.00")
+			require.False(t, unblock(first.BlockedUntilMS-1))
+			require.True(t, records()[0].SessionBlocked)
+			require.True(t, unblock(first.BlockedUntilMS))
+			require.False(t, unblock(first.BlockedUntilMS))
+			history := records()[0]
+			require.False(t, history.SessionBlocked)
+			require.Zero(t, history.BlockedUntilMS)
+			require.Equal(t, "blocked", history.Verdict)
+			require.True(t, history.SessionReleased)
+			otherState, err := e.state.read(ctx, other.SessionKey)
+			require.NoError(t, err)
+			require.Positive(t, otherState.Blocked)
+			require.False(t, e.check(ctx, request).Block)
+			require.True(t, records()[0].ObserveOnly)
+			request.Excerpt = "user: new content"
+			require.True(t, e.check(ctx, request).Block)
+			second := records()[0]
+			require.Equal(t, int64(1), second.ViolationCount)
+			require.True(t, unblock(second.BlockedUntilMS))
+			require.NoError(t, e.state.update(ctx, request.SessionKey, func(s *sessionState, now int64) { s.ReleasedUntil = now - 1 }))
+			require.True(t, e.check(ctx, request).Block)
+		})
+	}
 }
 
 func TestQueueOrderingAndBackpressure(t *testing.T) {

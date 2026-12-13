@@ -43,9 +43,22 @@
     </article>
   </section>
   <dialog id="detail" aria-labelledby="detail-title">
-    <div class="toolbar"><h2 id="detail-title" data-text="details"></h2><button id="close" data-text="close"></button></div>
+    <div class="toolbar">
+      <h2 id="detail-title" data-text="details"></h2>
+      <button id="unblock" class="primary" data-text="unblock" hidden></button>
+      <button id="close" data-text="close"></button>
+    </div>
     <dl id="detail-fields"></dl>
-    <button id="unblock" data-text="unblock" hidden></button>
+  </dialog>
+  <dialog id="release" aria-labelledby="release-title" aria-describedby="release-note">
+    <h2 id="release-title" data-text="confirm_unblock"></h2>
+    <dl id="release-fields"></dl>
+    <p id="release-note" data-text="release_note"></p>
+    <p id="release-error" role="alert" hidden></p>
+    <div class="toolbar">
+      <button id="cancel-release" data-text="cancel" autofocus></button>
+      <button id="confirm-release" class="primary" data-text="confirm_release"></button>
+    </div>
   </dialog>
   <dialog id="preview-dialog" aria-labelledby="preview-title">
     <div class="toolbar"><h2 id="preview-title" data-text="preview"></h2><button id="close-preview" data-text="close"></button></div>

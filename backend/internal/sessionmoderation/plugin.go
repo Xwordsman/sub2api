@@ -21,7 +21,7 @@ import (
 )
 
 const PluginID = pluginv1.SessionModerationPluginID
-const PluginVersion = "1.0.1"
+const PluginVersion = "1.0.2"
 
 type Plugin struct {
 	pluginv1.UnimplementedTransportPluginServer
@@ -201,23 +201,41 @@ func (p *Plugin) Admin(ctx context.Context, request pluginv1.ModerationAdminRequ
 			return nil, status.Error(codes.Internal, "could not read moderation records")
 		}
 		for i := range page.Items {
-			page.Items[i].SessionBlocked = e.state.blocked(ctx, page.Items[i].SessionKey)
+			item := &page.Items[i]
+			state, err := e.state.read(ctx, item.SessionKey)
+			if err != nil {
+				return nil, status.Error(codes.Unavailable, "could not read session block status")
+			}
+			now := time.Now().UnixMilli()
+			if state.Blocked > now {
+				item.BlockedUntilMS, item.SessionBlocked = state.Blocked, true
+			} else if state.ReleasedUntil > now {
+				item.SessionReleased = true
+			}
 		}
 		return page, nil
 	case "users":
 		return e.records.users(ctx, request.Root)
 	case "unblock":
 		var query struct {
-			SessionKey string `json:"session_key"`
+			SessionKey     string `json:"session_key"`
+			BlockedUntilMS *int64 `json:"blocked_until_ms"`
 		}
 		if !decode(&query) || !sessionKeyPattern.MatchString(query.SessionKey) {
 			break
 		}
-		err := e.state.update(ctx, query.SessionKey, func(s *sessionState, _ int64) {
+		var released bool
+		err := e.state.update(ctx, query.SessionKey, func(s *sessionState, now int64) {
+			released = s.Blocked > now && (query.BlockedUntilMS == nil || *query.BlockedUntilMS == s.Blocked)
+			if !released {
+				return
+			}
+			s.ReleasedUntil = s.Blocked
 			s.Blocked, s.Violations, s.ViolationTTL, s.Reserved, s.Due = 0, 0, 0, 0, 0
+			s.HasFinding, s.Streak, s.Verdict, s.VerdictTTL = false, 0, "", 0
 			s.Applied = s.Count
 		})
-		return map[string]bool{"unblocked": err == nil}, err
+		return map[string]bool{"unblocked": released && err == nil}, err
 	case "prompt_preview", "test":
 		if !request.Root {
 			return nil, status.Error(codes.PermissionDenied, "root permission required")

@@ -3,6 +3,7 @@ package sessionmoderation
 import (
 	"container/list"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -271,7 +272,7 @@ func (e *engine) execute(ctx context.Context, next job) (decision pluginv1.Moder
 		e.updateDue(ctx, next, 0)
 		return decision
 	}
-	if e.state.blocked(ctx, next.session) {
+	if state, _ := e.state.read(ctx, next.session); state.Blocked > time.Now().UnixMilli() {
 		return decision
 	}
 	verdict, err := e.client.Review(ctx, cfg, next.excerpt)
@@ -291,17 +292,28 @@ func (e *engine) execute(ctx context.Context, next job) (decision pluginv1.Moder
 		return decision
 	}
 	verdict = verdict.policy(cfg)
-	data, _ := json.Marshal(verdict)
+	var fingerprint string
+	if verdict.Enforced && (cfg.Action == "block" || cfg.Action == "block_after") {
+		fingerprint = findingFingerprint(verdict, next.excerpt)
+	}
+	original := verdict
 	var blocked, persisted bool
 	var violations int64
 	stateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
 	err = e.state.update(stateCtx, next.session, func(s *sessionState, now int64) {
 		persisted = s.Window == next.window && s.Applied < next.count && s.Blocked <= now
-		blocked = false
+		blocked, violations = false, 0
 		if !persisted {
 			return
 		}
+		// Redis WATCH can retry this callback with a different release decision.
+		verdict = original
+		if fingerprint != "" && s.ReleasedUntil > now && s.BlockFingerprint == fingerprint {
+			verdict.Enforced = false
+			verdict.Reason = "管理员已解除相同摘录的封禁。本次仅观察。" + verdict.Reason
+		}
 		s.Applied = next.count
+		data, _ := json.Marshal(verdict)
 		s.Verdict, s.VerdictTTL = string(data), now+time.Hour.Milliseconds()
 		var due int64
 		if verdict.Violation && !verdict.Allowed {
@@ -314,13 +326,14 @@ func (e *engine) execute(ctx context.Context, next job) (decision pluginv1.Moder
 		if s.Reserved == next.count {
 			s.Reserved, s.Due = 0, due
 		}
-		if verdict.Enforced && (cfg.Action == "block" || cfg.Action == "block_after") {
+		if verdict.Enforced && fingerprint != "" {
 			end := now + blockTime(cfg).Milliseconds()
 			s.Violations++
 			s.ViolationTTL = end
 			violations = s.Violations
 			if cfg.Action == "block" || violations >= int64(cfg.BlockThreshold) {
 				s.Blocked = end
+				s.BlockFingerprint, s.ReleasedUntil = fingerprint, 0
 				blocked = true
 			}
 		}
@@ -341,6 +354,11 @@ func (e *engine) execute(ctx context.Context, next job) (decision pluginv1.Moder
 	}
 	e.recordResult(ctx, next, cfg, verdict, blocked, violations)
 	return decision
+}
+
+func findingFingerprint(verdict Verdict, excerpt string) string {
+	// A model verdict must remain independent of a gateway rejection on the same text.
+	return fmt.Sprintf("%s:%t:%x", verdict.Category, verdict.UpstreamRejected, sha256.Sum256([]byte(excerpt)))
 }
 
 func sameReviewer(a, b Config) bool {
@@ -419,9 +437,13 @@ func (e *engine) recordResult(ctx context.Context, next job, cfg Config, verdict
 	_, _ = e.state.daily(ctx, day, visibility+"category:"+verdict.Category, 1, "")
 	_, _ = e.state.daily(ctx, day, visibility+"action:"+action, 1, "")
 	req := next.request
+	reason := verdict.Reason
+	if !verdict.UpstreamRejected {
+		reason = fmt.Sprintf("%s（置信度 %.2f）", reason, verdict.Confidence)
+	}
 	record := Record{UserID: req.UserID, Username: req.Username, TokenID: req.TokenID, TokenName: req.TokenName,
 		UsingGroup: req.Group, SessionKey: next.session, ModelName: req.Model, RequestPath: req.Path, RequestID: req.RequestID,
-		Verdict: "flagged", Category: verdict.Category, Severity: verdict.Severity, Reason: fmt.Sprintf("%s（置信度 %.2f）", verdict.Reason, verdict.Confidence),
+		Verdict: "flagged", Category: verdict.Category, Severity: verdict.Severity, Reason: reason,
 		Action: action, ViolationCount: violations, ObserveOnly: observe, Excerpt: next.excerpt, ModeratorModel: cfg.model(), LastSeenAt: time.Now().Unix()}
 	if blocked {
 		record.Verdict = "blocked"

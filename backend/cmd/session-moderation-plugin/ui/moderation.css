@@ -59,6 +59,17 @@ table { width: 100%; border-collapse: collapse; text-align: left; }
 td, th { border-bottom: 1px solid var(--border); padding: 8px; vertical-align: top; }
 th { white-space: nowrap; color: var(--muted); }
 td { overflow-wrap: anywhere; }
+.record-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: max-content; }
+.blocked, #release-error { color: var(--error); }
+.session-status { white-space: nowrap; }
+.session-status small { display: block; color: var(--muted); }
+.record-user { min-width: 100px; max-width: 160px; }
+.table-scroll td:nth-child(5), .table-scroll td:nth-child(6) { white-space: nowrap; }
+.table-scroll td:nth-child(9) { min-width: 170px; }
+.record-user small { display: block; color: var(--muted); }
+#release { width: min(450px, 96%); }
+#release .toolbar { justify-content: flex-end; margin-bottom: 0; }
+#detail-title { margin: 0 auto 0 0; }
 dialog { width: min(650px, 96%); max-height: 88vh; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--ink); }
 dialog::backdrop { background: #18223088; }
 dt { color: var(--muted); }

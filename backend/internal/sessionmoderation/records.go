@@ -19,30 +19,32 @@ import (
 )
 
 type Record struct {
-	ID             int64  `json:"id" gorm:"primaryKey"`
-	CreatedAt      int64  `json:"created_at" gorm:"index;autoCreateTime:false"`
-	UserID         int64  `json:"user_id" gorm:"index"`
-	Username       string `json:"username"`
-	TokenID        int64  `json:"token_id"`
-	TokenName      string `json:"token_name"`
-	UsingGroup     string `json:"using_group"`
-	SessionKey     string `json:"session_key" gorm:"size:96;index"`
-	ModelName      string `json:"model_name"`
-	RequestPath    string `json:"request_path"`
-	RequestID      string `json:"request_id"`
-	Verdict        string `json:"verdict" gorm:"size:32;index"`
-	Category       string `json:"category"`
-	Severity       string `json:"severity"`
-	Reason         string `json:"reason" gorm:"type:text"`
-	Action         string `json:"action"`
-	ViolationCount int64  `json:"violation_count"`
-	ObserveOnly    bool   `json:"observe_only" gorm:"index"`
-	Excerpt        string `json:"excerpt" gorm:"type:text"`
-	ModeratorModel string `json:"moderator_model"`
-	Hits           int64  `json:"hits" gorm:"default:1"`
-	Sessions       int64  `json:"sessions" gorm:"default:1"`
-	LastSeenAt     int64  `json:"last_seen_at" gorm:"index"`
-	SessionBlocked bool   `json:"session_blocked" gorm:"-"`
+	ID              int64  `json:"id" gorm:"primaryKey"`
+	CreatedAt       int64  `json:"created_at" gorm:"index;autoCreateTime:false"`
+	UserID          int64  `json:"user_id" gorm:"index"`
+	Username        string `json:"username"`
+	TokenID         int64  `json:"token_id"`
+	TokenName       string `json:"token_name"`
+	UsingGroup      string `json:"using_group"`
+	SessionKey      string `json:"session_key" gorm:"size:96;index"`
+	ModelName       string `json:"model_name"`
+	RequestPath     string `json:"request_path"`
+	RequestID       string `json:"request_id"`
+	Verdict         string `json:"verdict" gorm:"size:32;index"`
+	Category        string `json:"category"`
+	Severity        string `json:"severity"`
+	Reason          string `json:"reason" gorm:"type:text"`
+	Action          string `json:"action"`
+	ViolationCount  int64  `json:"violation_count"`
+	ObserveOnly     bool   `json:"observe_only" gorm:"index"`
+	Excerpt         string `json:"excerpt" gorm:"type:text"`
+	ModeratorModel  string `json:"moderator_model"`
+	Hits            int64  `json:"hits" gorm:"default:1"`
+	Sessions        int64  `json:"sessions" gorm:"default:1"`
+	LastSeenAt      int64  `json:"last_seen_at" gorm:"index"`
+	SessionBlocked  bool   `json:"session_blocked" gorm:"-"`
+	SessionReleased bool   `json:"session_released,omitempty" gorm:"-"`
+	BlockedUntilMS  int64  `json:"blocked_until_ms,omitempty" gorm:"-"`
 }
 
 func (Record) TableName() string { return "session_moderation_records" }

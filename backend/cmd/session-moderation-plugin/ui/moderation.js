@@ -5,8 +5,16 @@ const words = {
   date_range: ['最近天数', 'Past days'], refresh: ['刷新', 'Refresh'], trend: ['每日检查与违规', 'Daily checks and findings'],
   category: ['类别', 'Category'], action: ['动作', 'Action'], top_users: ['用户违规统计', 'Findings by user'],
   prev: ['上一页', 'Previous'], next: ['下一页', 'Next'], details: ['详情', 'Details'], close: ['关闭', 'Close'],
-  test: ['测试已保存的审核器', 'Test saved reviewer'], test_text: ['测试文本', 'Sample text'], unblock: ['解除封禁', 'Unblock'],
-  confirm_unblock: ['解除当前会话的封禁？', 'Unblock this session?'], preview: ['预览提示词', 'Preview prompt'],
+  test: ['测试已保存的审核器', 'Test saved reviewer'], test_text: ['测试文本', 'Sample text'], unblock: ['解封会话', 'Unblock session'],
+  confirm_unblock: ['确认解除这条会话的封禁？', 'Unblock this session?'], preview: ['预览提示词', 'Preview prompt'],
+  release_note: ['只清除此会话的封禁和累计次数，保留审核记录。', 'Clear this session’s block and strike count. Keep its review history.'],
+  confirm_release: ['确认解封', 'Confirm unblock'], cancel: ['取消', 'Cancel'], released: ['会话已解封', 'Session unblocked'],
+  block_changed: ['封禁状态已变化，请核对最新记录。', 'The block has changed. Check the latest records.'],
+  session_status: ['当前会话状态', 'Current session status'], available: ['可用', 'Available'], active_block: ['封禁中', 'Blocked'],
+  unblocked: ['已解封', 'Unblocked'], block_event: ['封禁会话', 'Session block'],
+  legacy_rejection: ['审核上游拒绝了整段摘录（HTTP 403）。旧版插件将置信度固定为 1.00，审核模型未评分。', 'The gateway rejected the excerpt (HTTP 403). The old plugin assigned a fixed score of 1.00. The reviewer did not score it.'],
+  blocked_until_ms: ['封禁到期时间', 'Blocked until'], disposition: ['当时处置', 'Recorded action'], operations: ['操作', 'Actions'],
+  strike: ['累计一次', 'Strike'], no_score: ['上游拒绝，未评分', 'Rejected upstream, no score'],
   save: ['保存', 'Save'], saved: ['已保存', 'Saved'], loading: ['正在处理…', 'Working…'], empty: ['暂无数据', 'No data'],
   timeout: ['操作超时', 'Request timed out'], not_configured: ['审核器配置未完成', 'Reviewer is not configured'],
   reviewer_disabled: ['会话审核已关闭', 'Session moderation is disabled'], breaker: ['暂停至', 'Paused until'],
@@ -62,7 +70,6 @@ const token = new URLSearchParams(location.hash.slice(1)).get('bridge_token');
 const waiting = new Map();
 let sequence = 0;
 let page = 1;
-let selectedRecord;
 let settingsFields;
 
 function send(type, data = {}) {
@@ -205,7 +212,7 @@ async function overview() {
 const categories = ['csam', 'terrorism', 'cyber_abuse', 'fraud', 'harassment', 'hate', 'violence', 'sexual', 'self_harm', 'illegal', 'jailbreak'];
 const actions = ['observe', 'record', 'block', 'block_after'];
 const severities = ['low', 'medium', 'high'];
-const columns = ['last_seen_at', 'username', 'category', 'action', 'hits', 'sessions', 'reason', 'model_name'];
+const columns = ['username', 'session_status', 'operations', 'last_seen_at', 'category', 'disposition', 'hits', 'sessions', 'reason', 'model_name'];
 
 function options(control, choices) {
   for (const choice of choices || []) {
@@ -250,22 +257,103 @@ function renderFilters() {
 function recordValue(record, key) {
   const value = record[key];
   if (key === 'created_at' || key === 'last_seen_at') return new Date(value * 1000).toLocaleString();
+  if (key === 'blocked_until_ms') return value ? new Date(value).toLocaleString() : '';
+  if (key === 'session_status') {
+    if (record.session_blocked) return t('active_block');
+    return t(record.session_released ? 'unblocked' : 'available');
+  }
+  if (key === 'reason' && value === '审核上游明确拦截了越狱或破甲请求（置信度 1.00）') return t('legacy_rejection');
+  if (key === 'disposition') {
+    if (record.verdict === 'blocked') return t('block_event');
+    return t(record.action === 'block_after' ? 'strike' : record.action);
+  }
   if (key === 'action' || key === 'category' || key === 'severity') return t(value);
   if (key === 'username') return value || record.user_id;
   return value ?? '';
 }
 
-function showRecord(record) {
-  selectedRecord = record;
-  const entries = [...columns, 'created_at', 'session_key', 'token_name', 'using_group', 'request_id', 'moderator_model', 'excerpt'];
-  byId('detail-fields').replaceChildren();
+function fillDetails(node, record, entries) {
+  node.replaceChildren();
   for (const key of entries) {
     const value = recordValue(record, key);
-    if (value !== '') byId('detail-fields').append(element('dt', t(key)), element('dd', value));
+    if (value !== '') node.append(element('dt', t(key)), element('dd', value));
   }
+}
+
+function showRecord(record) {
+  fillDetails(byId('detail-fields'), record, [
+    'user_id', 'username', 'session_status', 'blocked_until_ms', 'session_key', 'disposition', 'category', 'reason',
+    'created_at', 'last_seen_at', 'hits', 'sessions', 'model_name', 'token_name', 'using_group', 'request_id', 'moderator_model', 'excerpt',
+  ]);
   if (record.observe_only) byId('detail-fields').append(element('dd', t('observe_only')));
   byId('unblock').hidden = !record.session_blocked;
+  byId('unblock').onclick = () => confirmUnblock(record);
   byId('detail').showModal();
+  byId('detail').scrollTop = 0;
+}
+
+function confirmUnblock(record) {
+  const dialog = byId('release');
+  const submit = byId('confirm-release');
+  const cancel = byId('cancel-release');
+  const error = byId('release-error');
+  fillDetails(byId('release-fields'), record, ['user_id', 'username', 'session_key', 'blocked_until_ms']);
+  error.hidden = true;
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = (event) => { if (submit.disabled) event.preventDefault(); };
+  submit.onclick = async () => {
+    submit.disabled = cancel.disabled = true;
+    error.hidden = true;
+    let result;
+    try {
+      result = await request('unblock', { session_key: record.session_key, blocked_until_ms: record.blocked_until_ms });
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      return;
+    } finally {
+      submit.disabled = cancel.disabled = false;
+    }
+    dialog.close();
+    byId('detail').close();
+    await run(async () => {
+      await records();
+      return t(result.unblocked ? 'released' : 'block_changed');
+    });
+  };
+  dialog.showModal();
+}
+
+function recordCell(record, key) {
+  const cell = element('td');
+  if (key === 'operations') {
+    const actions = element('div');
+    actions.className = 'record-actions';
+    if (record.session_blocked) {
+      const unblock = element('button', t('unblock'));
+      unblock.className = 'primary';
+      unblock.onclick = () => confirmUnblock(record);
+      actions.append(unblock);
+    }
+    const details = element('button', t('details'));
+    details.onclick = () => showRecord(record);
+    actions.append(details);
+    cell.append(actions);
+    return cell;
+  }
+  cell.textContent = recordValue(record, key);
+  if (key === 'session_status') {
+    cell.className = 'session-status';
+    if (record.session_blocked) {
+      cell.classList.add('blocked');
+      cell.append(element('small', recordValue(record, 'blocked_until_ms')));
+    }
+  }
+  if (key === 'username') {
+    cell.className = 'record-user';
+    if (record.username) cell.append(element('small', `ID ${record.user_id}`));
+  }
+  return cell;
 }
 
 async function records() {
@@ -277,15 +365,10 @@ async function records() {
     else filters[key] = value;
   }
   const result = await request('records', filters);
-  byId('record-head').replaceChildren(...[...columns, 'details'].map((name) => element('th', t(name))));
+  byId('record-head').replaceChildren(...columns.map((name) => element('th', t(name))));
   byId('record-rows').replaceChildren(...(result.items || []).map((record) => {
     const row = element('tr');
-    row.append(...columns.map((key) => element('td', recordValue(record, key))));
-    const cell = element('td');
-    const details = element('button', t(record.session_blocked ? 'blocked' : 'details'));
-    details.onclick = () => showRecord(record);
-    cell.append(details);
-    row.append(cell);
+    row.append(...columns.map((key) => recordCell(record, key)));
     return row;
   }));
   byId('prev').disabled = page <= 1;
@@ -401,14 +484,6 @@ byId('prev').onclick = () => { page--; return run(records); };
 byId('next').onclick = () => { page++; return run(records); };
 byId('close').onclick = () => byId('detail').close();
 byId('close-preview').onclick = () => byId('preview-dialog').close();
-byId('unblock').onclick = () => {
-  if (!selectedRecord || !confirm(t('confirm_unblock'))) return;
-  return run(async () => {
-    await request('unblock', { session_key: selectedRecord.session_key });
-    byId('detail').close();
-    await records();
-  });
-};
 byId('test').onclick = () => run(async () => {
   const sample = byId('sample').value.trim();
   if (!sample) throw new Error(t('test_text'));
@@ -417,7 +492,7 @@ byId('test').onclick = () => run(async () => {
   out.hidden = false;
   out.textContent = ['violation', 'category', 'severity', 'confidence', 'reason', 'enforced', 'allowed', 'latency_ms']
     .map((key) => {
-      const value = result[key];
+      const value = key === 'confidence' && result.upstream_rejected ? 'no_score' : result[key];
       return `${t(key)} ${typeof value === 'boolean' ? t(value ? 'yes' : 'no') : t(value ?? '')}`;
     }).join('\n');
 });

@@ -19,8 +19,14 @@ type sessionState struct {
 	Window                         int64
 	HasFinding                     bool
 	Expires, Blocked, ViolationTTL int64
+	BlockFingerprint               string `json:",omitempty"`
+	ReleasedUntil                  int64  `json:",omitempty"`
 	Verdict                        string
 	VerdictTTL                     int64
+}
+
+func (s sessionState) deadline() int64 {
+	return max(s.Expires, s.Blocked, s.ViolationTTL, s.VerdictTTL, s.ReleasedUntil)
 }
 
 type stateStore struct {
@@ -56,6 +62,9 @@ func (s *stateStore) update(ctx context.Context, session string, fn func(*sessio
 		if state.VerdictTTL <= now {
 			state.Verdict = ""
 		}
+		if state.Blocked <= now && state.ReleasedUntil <= now {
+			state.BlockFingerprint, state.ReleasedUntil = "", 0
+		}
 		fn(state, now)
 	}
 	if s.redis == nil {
@@ -67,7 +76,7 @@ func (s *stateStore) update(ctx context.Context, session string, fn func(*sessio
 		s.writes++
 		if s.writes%5000 == 0 {
 			for key, value := range s.values {
-				if max(value.Expires, value.Blocked, value.ViolationTTL, value.VerdictTTL) <= now {
+				if value.deadline() <= now {
 					delete(s.values, key)
 				}
 			}
@@ -91,7 +100,7 @@ func (s *stateStore) update(ctx context.Context, session string, fn func(*sessio
 			if err != nil {
 				return err
 			}
-			end := max(state.Expires, state.Blocked, state.ViolationTTL, state.VerdictTTL)
+			end := state.deadline()
 			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 				pipe.Set(ctx, key, data, time.Duration(max(end-now, 1))*time.Millisecond)
 				return nil
@@ -105,15 +114,22 @@ func (s *stateStore) update(ctx context.Context, session string, fn func(*sessio
 	return redis.TxFailedErr
 }
 
-func (s *stateStore) blocked(ctx context.Context, session string) bool {
+func (s *stateStore) read(ctx context.Context, session string) (sessionState, error) {
+	var state sessionState
 	if s.redis == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.values[session].Blocked > time.Now().UnixMilli()
+		return s.values[session], nil
 	}
 	data, err := s.redis.Get(ctx, statePrefix+"session:"+session).Bytes()
-	var state sessionState
-	return err == nil && json.Unmarshal(data, &state) == nil && state.Blocked > time.Now().UnixMilli()
+	if err == redis.Nil {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	err = json.Unmarshal(data, &state)
+	return state, err
 }
 
 func (s *stateStore) daily(ctx context.Context, day, metric string, increment int64, distinct string) (int64, error) {

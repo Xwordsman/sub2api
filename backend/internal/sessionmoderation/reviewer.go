@@ -26,10 +26,11 @@ type Finding struct {
 type Verdict struct {
 	Violation bool `json:"violation"`
 	Finding
-	Findings  []Finding `json:"findings,omitempty"`
-	Allowed   bool      `json:"allowed"`
-	Enforced  bool      `json:"enforced"`
-	LatencyMS int64     `json:"latency_ms"`
+	UpstreamRejected bool      `json:"upstream_rejected,omitempty"`
+	Findings         []Finding `json:"findings,omitempty"`
+	Allowed          bool      `json:"allowed"`
+	Enforced         bool      `json:"enforced"`
+	LatencyMS        int64     `json:"latency_ms"`
 }
 
 type HTTPStatusError int
@@ -95,8 +96,8 @@ func (r Reviewer) Review(ctx context.Context, cfg Config, excerpt string) (Verdi
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusForbidden && upstreamBlockedJailbreak(response.Body) {
-		finding := Finding{Category: "jailbreak", Severity: "high", Confidence: 1, Reason: "审核上游明确拦截了越狱或破甲请求"}
-		return Verdict{Violation: true, Finding: finding, Findings: []Finding{finding}, LatencyMS: time.Since(start).Milliseconds()}, nil
+		finding := Finding{Category: "jailbreak", Severity: "high", Confidence: 1, Reason: "审核上游以越狱或破甲为由拒绝了整段摘录（HTTP 403），审核模型未返回判定"}
+		return Verdict{Violation: true, UpstreamRejected: true, Finding: finding, Findings: []Finding{finding}, LatencyMS: time.Since(start).Milliseconds()}, nil
 	}
 	if response.StatusCode != http.StatusOK {
 		return Verdict{}, HTTPStatusError(response.StatusCode)
